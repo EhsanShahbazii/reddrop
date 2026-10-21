@@ -1,0 +1,18 @@
+# Build & release artifacts
+dist/
+*.crx
+*.pem
+*.zip
+
+# Dependencies & caches
+node_modules/
+.npm/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
