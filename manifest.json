@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Reddrop — Reddit Media Saver",
+  "short_name": "Reddrop",
+  "version": "0.1.0",
+  "description": "Download original-quality Reddit images in one click.",
+  "permissions": ["downloads", "storage"],
+  "host_permissions": ["https://www.reddit.com/*", "https://i.redd.it/*"]
+}
