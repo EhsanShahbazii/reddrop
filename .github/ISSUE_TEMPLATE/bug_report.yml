@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a problem downloading Reddit images, galleries, or videos.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for helping improve **Reddrop**. Please share the details below so we can reproduce the issue quickly.
+  - type: dropdown
+    id: reddit-variant
+    attributes:
+      label: Reddit Interface
+      options:
+        - New Reddit (www.reddit.com / sh.reddit.com)
+        - Old Reddit (old.reddit.com)
+    validations:
+      required: true
+  - type: dropdown
+    id: media-type
+    attributes:
+      label: Post Media Type
+      options:
+        - Single image
+        - Gallery / carousel
+        - Video (v.redd.it)
+        - Animated GIF
+        - Crosspost
+        - Batch download
+    validations:
+      required: true
+  - type: input
+    id: browser-version
+    attributes:
+      label: Browser & OS Version
+      placeholder: e.g. Chrome 134 on macOS 15
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open post URL (if public)
+        2. Click Save / Select
+        3. Observe unexpected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+    validations:
+      required: true
