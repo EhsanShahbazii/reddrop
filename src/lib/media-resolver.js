@@ -239,3 +239,141 @@
         const isVideo = adaptContentType === 'video' || mime.startsWith('video/') || /^(avc|hev|hvc|vp0|av0)/.test(codecs);
         const isAudio = adaptContentType === 'audio' || mime.startsWith('audio/') || /^mp4a|opus/.test(codecs);
 
+        if (isVideo) {
+          videos.push({ url, height, width, bandwidth, codecs });
+        } else if (isAudio) {
+          audios.push({ url, bandwidth, codecs });
+        }
+      }
+    }
+
+    videos.sort((a, b) => {
+      const aH264 = a.codecs.startsWith('avc') || (!a.codecs && /DASH_|CMAF_/i.test(a.url)) ? 1 : 0;
+      const bH264 = b.codecs.startsWith('avc') || (!b.codecs && /DASH_|CMAF_/i.test(b.url)) ? 1 : 0;
+      if (aH264 !== bH264) return bH264 - aH264;
+      if (a.height !== b.height) return b.height - a.height;
+      return b.bandwidth - a.bandwidth;
+    });
+
+    audios.sort((a, b) => {
+      const aAac = a.codecs.startsWith('mp4a') || (!a.codecs && /AUDIO/i.test(a.url)) ? 1 : 0;
+      const bAac = b.codecs.startsWith('mp4a') || (!b.codecs && /AUDIO/i.test(b.url)) ? 1 : 0;
+      if (aAac !== bAac) return bAac - aAac;
+      return b.bandwidth - a.bandwidth;
+    });
+
+    const videoUrls = [];
+    for (const v of videos) addUnique(videoUrls, v.url);
+    const audioUrls = [];
+    for (const a of audios) addUnique(audioUrls, a.url);
+    return { videoUrls, audioUrls };
+  }
+
+  function buildAudioFallbackUrls(baseUrl) {
+    const parsed = safeParseUrl(baseUrl);
+    if (!parsed || parsed.hostname.toLowerCase() !== 'v.redd.it') return [];
+    const dir = parsed.pathname.replace(/\/[^/]*$/, '');
+    const names = [
+      'DASH_AUDIO_128.mp4',
+      'CMAF_AUDIO_128.mp4',
+      'DASH_AUDIO_64.mp4',
+      'CMAF_AUDIO_64.mp4',
+      'DASH_audio.mp4'
+    ];
+    return names.map((name) => `https://v.redd.it${dir}/${name}`);
+  }
+
+  function buildVideoItem(redditVideo, caption = '') {
+    if (!redditVideo || typeof redditVideo !== 'object') return null;
+
+    const fallbackUrl = decodeHtmlEntities(redditVideo.fallback_url || '');
+    const dashUrl = decodeHtmlEntities(redditVideo.dash_url || '');
+    const hlsUrl = decodeHtmlEntities(redditVideo.hls_url || '');
+    const isGif = Boolean(redditVideo.is_gif);
+    const videoId = extractRedditVideoId(fallbackUrl || dashUrl || hlsUrl);
+
+    const videoCandidates = [];
+    if (fallbackUrl) addUnique(videoCandidates, fallbackUrl);
+    if (videoId) {
+      for (const name of ['DASH_1080.mp4', 'DASH_720.mp4', 'DASH_480.mp4', 'CMAF_1080.mp4', 'CMAF_720.mp4']) {
+        addUnique(videoCandidates, `https://v.redd.it/${videoId}/${name}`);
+      }
+    }
+
+    const finalDashUrl = dashUrl || (videoId ? `https://v.redd.it/${videoId}/DASHPlaylist.mpd` : '');
+    const audioCandidates = !isGif && (fallbackUrl || videoId)
+      ? buildAudioFallbackUrls(fallbackUrl || `https://v.redd.it/${videoId}/DASH_720.mp4`)
+      : [];
+
+    if (!finalDashUrl && videoCandidates.length === 0) return null;
+
+    return {
+      kind: 'video',
+      dashUrl: finalDashUrl,
+      hlsUrl,
+      candidates: videoCandidates,
+      audioCandidates,
+      expectAudio: !isGif,
+      extHint: 'mp4',
+      isAnimated: isGif,
+      caption: typeof caption === 'string' ? caption : ''
+    };
+  }
+
+  function buildVideoItemFromId(videoId) {
+    if (!videoId || !/^[a-zA-Z0-9_-]+$/.test(videoId)) return null;
+    return buildVideoItem({
+      fallback_url: `https://v.redd.it/${videoId}/DASH_720.mp4?source=fallback`,
+      dash_url: `https://v.redd.it/${videoId}/DASHPlaylist.mpd`,
+      is_gif: false
+    });
+  }
+
+  function buildImageCandidates(rawUrl, options = {}) {
+    const { mediaId = '', mime = '', gifUrl = '', originalUrl = '' } = options;
+    const candidates = [];
+    const mimeExt = extensionFromMime(mime);
+    const decodedRaw = decodeHtmlEntities(rawUrl || '');
+    const decodedGif = decodeHtmlEntities(gifUrl || '');
+    const decodedOriginal = decodeHtmlEntities(originalUrl || '');
+    const isAnimated = Boolean(decodedGif) || mimeExt === 'gif' || extensionFromUrl(decodedRaw) === 'gif';
+
+    let extHint = mimeExt || extensionFromUrl(decodedGif) || extensionFromUrl(decodedRaw) || extensionFromUrl(decodedOriginal);
+
+    if (decodedGif) {
+      const parsedGif = safeParseUrl(decodedGif);
+      if (parsedGif && parsedGif.hostname.toLowerCase() === 'i.redd.it') {
+        addUnique(candidates, `https://i.redd.it${parsedGif.pathname}`);
+      } else {
+        if (mediaId && /^[a-zA-Z0-9_-]+$/.test(mediaId)) {
+          addUnique(candidates, `https://i.redd.it/${mediaId}.gif`);
+        }
+        addUnique(candidates, decodedGif);
+      }
+      extHint = 'gif';
+    }
+
+    if (decodedOriginal && isDirectImageUrl(decodedOriginal)) {
+      const parsedOrig = safeParseUrl(decodedOriginal);
+      if (parsedOrig) {
+        const origHost = parsedOrig.hostname.toLowerCase();
+        if (origHost === 'i.redd.it') {
+          addUnique(candidates, `https://i.redd.it${parsedOrig.pathname}`);
+        } else if (origHost === 'i.imgur.com') {
+          addUnique(candidates, upgradeImgurUrl(parsedOrig));
+        } else if (origHost !== 'preview.redd.it' && origHost !== 'external-preview.redd.it') {
+          addUnique(candidates, parsedOrig.toString());
+        }
+      }
+    }
+
+    if (!decodedGif && mediaId && /^[a-zA-Z0-9_-]+$/.test(mediaId) && extHint) {
+      addUnique(candidates, `https://i.redd.it/${mediaId}.${extHint}`);
+    }
+
+    const parsed = safeParseUrl(decodedRaw);
+    if (parsed) {
+      const host = parsed.hostname.toLowerCase();
+      const baseName = parsed.pathname.replace(/^\/+/, '');
+
+      if (host === 'i.redd.it' && baseName) {
