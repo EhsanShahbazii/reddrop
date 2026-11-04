@@ -377,3 +377,123 @@
       const baseName = parsed.pathname.replace(/^\/+/, '');
 
       if (host === 'i.redd.it' && baseName) {
+        addUnique(candidates, `https://i.redd.it/${baseName}`);
+      } else if (host === 'preview.redd.it' && baseName) {
+        addUnique(candidates, `https://i.redd.it/${baseName}`);
+        const v0Match = baseName.match(/-v0-([a-zA-Z0-9]+\.[a-zA-Z0-9]{2,5})$/);
+        if (v0Match) {
+          addUnique(candidates, `https://i.redd.it/${v0Match[1]}`);
+        }
+        addUnique(candidates, parsed.toString());
+      } else if (host === 'external-preview.redd.it') {
+        addUnique(candidates, parsed.toString());
+      } else if (host === 'i.imgur.com') {
+        addUnique(candidates, upgradeImgurUrl(parsed));
+        addUnique(candidates, parsed.toString());
+      } else if (isDirectImageUrl(parsed.toString())) {
+        addUnique(candidates, parsed.toString());
+      }
+    }
+
+    if (decodedOriginal && isDirectImageUrl(decodedOriginal)) {
+      const parsedOrig = safeParseUrl(decodedOriginal);
+      if (parsedOrig && parsedOrig.hostname.toLowerCase() === 'preview.redd.it') {
+        addUnique(candidates, parsedOrig.toString());
+      }
+    }
+
+    return {
+      candidates,
+      extHint: extHint || 'jpg',
+      isAnimated
+    };
+  }
+
+  function pickBestSrcsetUrl(srcset) {
+    if (typeof srcset !== 'string' || !srcset.trim()) return '';
+    const parts = srcset.split(/,\s+(?=https?:\/\/|\/)/);
+    let bestUrl = '';
+    let bestScore = -1;
+
+    for (const part of parts) {
+      const tokens = part.trim().split(/\s+/);
+      if (!tokens[0]) continue;
+      const url = decodeHtmlEntities(tokens[0]);
+      const descriptor = tokens[1] || '1x';
+      let score = 0;
+      if (/^\d+w$/i.test(descriptor)) {
+        score = Number.parseInt(descriptor, 10);
+      } else if (/^[\d.]+x$/i.test(descriptor)) {
+        score = Number.parseFloat(descriptor) * 1000;
+      } else {
+        score = 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = url;
+      }
+    }
+    return bestUrl;
+  }
+
+  function unwrapPostObject(jsonPayload) {
+    if (!jsonPayload) return null;
+    let post = null;
+    if (Array.isArray(jsonPayload)) {
+      post = jsonPayload[0]?.data?.children?.[0]?.data || null;
+    } else if (jsonPayload.data?.children?.[0]?.data) {
+      post = jsonPayload.data.children[0].data;
+    } else if (jsonPayload.data && typeof jsonPayload.data === 'object' && jsonPayload.data.id) {
+      post = jsonPayload.data;
+    } else if (typeof jsonPayload === 'object' && (jsonPayload.id || jsonPayload.media_metadata || jsonPayload.url)) {
+      post = jsonPayload;
+    }
+    return post;
+  }
+
+  function extractMediaMetadataItem(mediaId, meta, caption = '') {
+    if (!meta || meta.status !== 'valid') return null;
+    if (meta.e === 'RedditVideo') {
+      if (meta.dashUrl || meta.hlsUrl) {
+        return buildVideoItem({
+          dash_url: meta.dashUrl || '',
+          hls_url: meta.hlsUrl || '',
+          fallback_url: meta.s?.mp4 || '',
+          is_gif: false
+        }, caption);
+      }
+      if (meta.s?.mp4) {
+        return {
+          kind: 'video',
+          dashUrl: '',
+          hlsUrl: '',
+          candidates: [decodeHtmlEntities(meta.s.mp4)],
+          audioCandidates: [],
+          expectAudio: false,
+          extHint: 'mp4',
+          isAnimated: false,
+          caption: typeof caption === 'string' ? caption : ''
+        };
+      }
+      return null;
+    }
+
+    const source = meta.s || {};
+    const isAnimated = meta.e === 'AnimatedImage' || Boolean(source.gif);
+    const rawUrl = source.u || source.gif || '';
+    if (!rawUrl && !source.gif) return null;
+
+    const built = buildImageCandidates(rawUrl, {
+      mediaId,
+      mime: meta.m || '',
+      gifUrl: isAnimated ? (source.gif || '') : ''
+    });
+
+    if (built.candidates.length === 0) return null;
+    return {
+      kind: 'image',
+      candidates: built.candidates,
+      extHint: built.extHint,
+      isAnimated: built.isAnimated,
+      caption: typeof caption === 'string' ? caption : ''
+    };
