@@ -497,3 +497,124 @@
       isAnimated: built.isAnimated,
       caption: typeof caption === 'string' ? caption : ''
     };
+  }
+
+  function extractMediaFromPostData(post, depth = 0) {
+    if (!post || depth > 3) return [];
+
+    if (Array.isArray(post.crosspost_parent_list) && post.crosspost_parent_list.length > 0) {
+      const parentItems = extractMediaFromPostData(post.crosspost_parent_list[0], depth + 1);
+      if (parentItems.length > 0) return parentItems;
+    }
+
+    const galleryItems = post.gallery_data?.items;
+    const metadata = post.media_metadata;
+    if (Array.isArray(galleryItems) && galleryItems.length > 0 && metadata && typeof metadata === 'object') {
+      const items = [];
+      for (const item of galleryItems) {
+        const mediaId = item?.media_id;
+        if (!mediaId) continue;
+        const resolved = extractMediaMetadataItem(mediaId, metadata[mediaId], item.caption || '');
+        if (resolved) {
+          items.push({ ...resolved, index: items.length });
+        }
+      }
+      if (items.length > 0) return items;
+    }
+
+    const redditVideo =
+      post.secure_media?.reddit_video ||
+      post.media?.reddit_video ||
+      post.preview?.reddit_video_preview ||
+      null;
+    if (redditVideo) {
+      const videoItem = buildVideoItem(redditVideo);
+      if (videoItem) {
+        return [{ ...videoItem, index: 0 }];
+      }
+    }
+
+    const rawDestUrl = decodeHtmlEntities(post.url_overridden_by_dest || post.url || '');
+    const vRedditId = extractRedditVideoId(rawDestUrl);
+    if (vRedditId) {
+      const videoItem = buildVideoItemFromId(vRedditId);
+      if (videoItem) return [{ ...videoItem, index: 0 }];
+    }
+    if (isDirectVideoUrl(rawDestUrl)) {
+      return [{
+        index: 0,
+        kind: 'video',
+        dashUrl: '',
+        hlsUrl: '',
+        candidates: [rawDestUrl],
+        audioCandidates: [],
+        expectAudio: false,
+        extHint: extensionFromUrl(rawDestUrl) || 'mp4',
+        isAnimated: false,
+        caption: ''
+      }];
+    }
+
+    const isHostedVideo = Boolean(post.is_video) || post.post_hint === 'hosted:video';
+    if (!isHostedVideo) {
+      const previewImg = post.preview?.images?.[0] || null;
+      const previewSourceUrl = decodeHtmlEntities(previewImg?.source?.url || '');
+      const previewGifUrl = decodeHtmlEntities(previewImg?.variants?.gif?.source?.url || '');
+
+      const primaryIsImage = isDirectImageUrl(rawDestUrl);
+      const isImageHint = post.post_hint === 'image';
+
+      if (primaryIsImage || isImageHint) {
+        const built = buildImageCandidates(previewSourceUrl || rawDestUrl, {
+          gifUrl: previewGifUrl,
+          originalUrl: rawDestUrl
+        });
+        if (built.candidates.length > 0) {
+          return [{
+            index: 0,
+            kind: 'image',
+            candidates: built.candidates,
+            extHint: built.extHint,
+            isAnimated: built.isAnimated,
+            caption: ''
+          }];
+        }
+      }
+    }
+
+    if (metadata && typeof metadata === 'object') {
+      const keys = Object.keys(metadata);
+      const selftext = typeof post.selftext === 'string' ? post.selftext : '';
+      if (selftext) {
+        keys.sort((a, b) => {
+          const ia = selftext.indexOf(a);
+          const ib = selftext.indexOf(b);
+          if (ia === -1 && ib === -1) return 0;
+          if (ia === -1) return 1;
+          if (ib === -1) return -1;
+          return ia - ib;
+        });
+      }
+      const items = [];
+      for (const mediaId of keys) {
+        const resolved = extractMediaMetadataItem(mediaId, metadata[mediaId]);
+        if (resolved) {
+          items.push({ ...resolved, index: items.length });
+        }
+      }
+      if (items.length > 0) return items;
+    }
+
+    return [];
+  }
+
+  function cleanSubredditName(raw) {
+    if (typeof raw !== 'string') return 'reddit';
+    const cleaned = raw.trim().replace(/^\/?r\//i, '').replace(/\/+$/, '');
+    return cleaned || 'reddit';
+  }
+
+  function cleanPostId(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/^t3_/i, '');
+  }
