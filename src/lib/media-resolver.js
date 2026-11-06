@@ -618,3 +618,124 @@
     if (typeof raw !== 'string') return '';
     return raw.trim().replace(/^t3_/i, '');
   }
+
+  function resolvePostFromJson(jsonPayload) {
+    const post = unwrapPostObject(jsonPayload);
+    if (!post) return null;
+
+    const images = extractMediaFromPostData(post);
+    return {
+      post: {
+        id: cleanPostId(post.id || post.name || ''),
+        title: decodeHtmlEntities(post.title || ''),
+        subreddit: cleanSubredditName(post.subreddit_name_prefixed || post.subreddit || ''),
+        permalink: typeof post.permalink === 'string' ? post.permalink : ''
+      },
+      images
+    };
+  }
+
+  function resolveFromDomFallback(domInfo) {
+    if (!domInfo || typeof domInfo !== 'object') return { post: {}, images: [] };
+
+    const postMeta = {
+      id: cleanPostId(domInfo.postId || ''),
+      title: decodeHtmlEntities(domInfo.title || ''),
+      subreddit: cleanSubredditName(domInfo.subreddit || ''),
+      permalink: typeof domInfo.permalink === 'string' ? domInfo.permalink : ''
+    };
+
+    const videoUrlList = Array.isArray(domInfo.videoUrls) ? domInfo.videoUrls : [];
+    const videoItems = [];
+    for (const vUrl of videoUrlList) {
+      if (typeof vUrl !== 'string' || !vUrl) continue;
+      const vid = extractRedditVideoId(vUrl);
+      if (vid) {
+        const item = buildVideoItemFromId(vid);
+        if (item) videoItems.push({ ...item, index: videoItems.length });
+      } else if (isDirectVideoUrl(vUrl)) {
+        videoItems.push({
+          index: videoItems.length,
+          kind: 'video',
+          dashUrl: '',
+          hlsUrl: '',
+          candidates: [decodeHtmlEntities(vUrl)],
+          audioCandidates: [],
+          expectAudio: false,
+          extHint: extensionFromUrl(vUrl) || 'mp4',
+          isAnimated: false,
+          caption: ''
+        });
+      }
+    }
+    if (domInfo.contentHref) {
+      const vid = extractRedditVideoId(domInfo.contentHref);
+      if (vid && videoItems.length === 0) {
+        const item = buildVideoItemFromId(vid);
+        if (item) videoItems.push({ ...item, index: 0 });
+      } else if (isDirectVideoUrl(domInfo.contentHref) && videoItems.length === 0) {
+        videoItems.push({
+          index: 0,
+          kind: 'video',
+          dashUrl: '',
+          hlsUrl: '',
+          candidates: [decodeHtmlEntities(domInfo.contentHref)],
+          audioCandidates: [],
+          expectAudio: false,
+          extHint: extensionFromUrl(domInfo.contentHref) || 'mp4',
+          isAnimated: false,
+          caption: ''
+        });
+      }
+    }
+    if (domInfo.postType === 'video' && videoItems.length > 0) {
+      return { post: postMeta, images: [videoItems[0]] };
+    }
+
+    const rawUrls = [];
+    const mediaList = Array.isArray(domInfo.mediaUrls) ? domInfo.mediaUrls : [];
+    for (const url of mediaList) {
+      if (typeof url === 'string' && !isAvatarOrStaticAsset(url)) {
+        addUnique(rawUrls, decodeHtmlEntities(url));
+      }
+    }
+    if (rawUrls.length === 0 && domInfo.contentHref && isDirectImageUrl(domInfo.contentHref)) {
+      addUnique(rawUrls, decodeHtmlEntities(domInfo.contentHref));
+    }
+
+    const seenKeys = new Set();
+    const images = [];
+
+    for (const url of rawUrls) {
+      const parsed = safeParseUrl(url);
+      if (!parsed) continue;
+      const dedupeKey = isRedditMediaHost(parsed.hostname.toLowerCase())
+        ? parsed.pathname.toLowerCase()
+        : `${parsed.hostname.toLowerCase()}${parsed.pathname.toLowerCase()}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const isExternalPreview = parsed.hostname.toLowerCase() === 'external-preview.redd.it';
+      const canUseContentHref =
+        domInfo.contentHref &&
+        isDirectImageUrl(domInfo.contentHref) &&
+        (rawUrls.length === 1 || isExternalPreview);
+
+      const built = buildImageCandidates(url, {
+        originalUrl: canUseContentHref ? domInfo.contentHref : ''
+      });
+      if (built.candidates.length > 0) {
+        images.push({
+          index: images.length,
+          kind: 'image',
+          candidates: built.candidates,
+          extHint: built.extHint,
+          isAnimated: built.isAnimated,
+          caption: ''
+        });
+      }
+    }
+
+    if (images.length === 0 && videoItems.length > 0) {
+      return { post: postMeta, images: [videoItems[0]] };
+    }
