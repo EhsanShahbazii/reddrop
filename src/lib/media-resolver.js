@@ -739,3 +739,124 @@
     if (images.length === 0 && videoItems.length > 0) {
       return { post: postMeta, images: [videoItems[0]] };
     }
+
+    return {
+      post: postMeta,
+      images
+    };
+  }
+
+  function needsJsonLookup(domInfo) {
+    if (!domInfo || typeof domInfo !== 'object') return true;
+    if (domInfo.isCrosspost) return true;
+    if (
+      domInfo.postType === 'gallery' ||
+      domInfo.postType === 'video' ||
+      domInfo.postType === 'multi_media' ||
+      domInfo.postType === 'self' ||
+      domInfo.postType === 'text'
+    ) {
+      return true;
+    }
+    if ((domInfo.imageCount || 0) > 1) return true;
+    if (!domInfo.contentHref) return true;
+
+    const parsed = safeParseUrl(domInfo.contentHref);
+    if (!parsed) return true;
+
+    const host = parsed.hostname.toLowerCase();
+    if (domInfo.postType === 'image' && (host === 'i.redd.it' || (host === 'i.imgur.com' && isDirectImageUrl(parsed.toString())))) {
+      return false;
+    }
+
+    return true;
+  }
+
+  function sanitizeFilenamePart(raw, maxLen = 64) {
+    if (typeof raw !== 'string') return '';
+    let clean = raw
+      .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[.\s]+|[.\s]+$/g, '');
+
+    if (clean.length > maxLen) {
+      clean = clean.slice(0, maxLen).trim().replace(/[.\s]+$/g, '');
+    }
+
+    if (RESERVED_WINDOWS_NAMES.test(clean)) {
+      clean = `_${clean}`;
+    }
+
+    return clean;
+  }
+
+  function buildDownloadPath({
+    subreddit = 'reddit',
+    title = '',
+    postId = '',
+    index = 0,
+    total = 1,
+    ext = 'jpg',
+    organizeBySubreddit = false
+  }) {
+    const safeSub = sanitizeFilenamePart(cleanSubredditName(subreddit), 32) || 'reddit';
+    const safeTitle = sanitizeFilenamePart(title, 60);
+    const safeId = sanitizeFilenamePart(cleanPostId(postId), 20);
+    const safeExt = normalizeExt(ext) || 'jpg';
+
+    let base = safeTitle ? `${safeSub} - ${safeTitle}` : `${safeSub} - media`;
+    if (safeId) {
+      base += ` (${safeId})`;
+    }
+
+    if (total > 1) {
+      const padWidth = Math.max(2, String(total).length);
+      base += `_${String(index + 1).padStart(padWidth, '0')}`;
+    }
+
+    const folder = organizeBySubreddit ? `${DEFAULT_ROOT_FOLDER}/${safeSub}` : DEFAULT_ROOT_FOLDER;
+    return `${folder}/${base}.${safeExt}`;
+  }
+
+  function buildJsonUrl(permalink) {
+    if (typeof permalink !== 'string' || !permalink.trim()) return '';
+    const parsed = safeParseUrl(permalink.trim());
+    if (!parsed) return '';
+    let path = parsed.pathname.replace(/\/+$/, '');
+    if (!path.endsWith('.json')) {
+      path += '/.json';
+    }
+    return `https://www.reddit.com${path}?raw_json=1`;
+  }
+
+  const api = {
+    DEFAULT_ROOT_FOLDER,
+    decodeHtmlEntities,
+    normalizeExt,
+    extensionFromMime,
+    extensionFromUrl,
+    isDirectImageUrl,
+    isDirectVideoUrl,
+    extractRedditVideoId,
+    parseDashManifest,
+    buildVideoItem,
+    buildVideoItemFromId,
+    isAvatarOrStaticAsset,
+    buildImageCandidates,
+    pickBestSrcsetUrl,
+    resolvePostFromJson,
+    resolveFromDomFallback,
+    needsJsonLookup,
+    sanitizeFilenamePart,
+    buildDownloadPath,
+    buildJsonUrl,
+    cleanSubredditName,
+    cleanPostId
+  };
+
+  globalScope.ReddropMedia = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : self);
