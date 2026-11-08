@@ -1,0 +1,62 @@
+'use strict';
+
+importScripts('/src/lib/media-resolver.js');
+
+const Media = globalThis.ReddropMedia;
+
+const DEFAULT_SETTINGS = {
+  organizeBySubreddit: false,
+  showButtonLabel: true,
+  saveFullGallery: true
+};
+
+const MAX_SAVED_IDS = 500;
+const DOWNLOAD_GAP_MS = 140;
+const PROBE_TIMEOUT_MS = 8000;
+const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
+const DOWNLOAD_WAIT_TIMEOUT_MS = 120000;
+
+const VERIFIABLE_HOSTS = new Set([
+  'i.redd.it',
+  'preview.redd.it',
+  'external-preview.redd.it',
+  'i.imgur.com',
+  'v.redd.it'
+]);
+
+let offscreenCreatingPromise = null;
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function canProbeHost(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return VERIFIABLE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(url, init) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal, credentials: 'omit' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeImageUrl(url) {
+  if (!canProbeHost(url)) {
+    return { ok: true, contentType: '', unverified: true };
+  }
+
+  try {
+    const headRes = await fetchWithTimeout(url, { method: 'HEAD' });
+    if (headRes.ok) {
+      const ct = headRes.headers.get('content-type') || '';
+      if (!ct || ct.toLowerCase().startsWith('image/')) {
+        return { ok: true, contentType: ct };
