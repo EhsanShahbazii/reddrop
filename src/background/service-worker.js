@@ -60,3 +60,56 @@ async function probeImageUrl(url) {
       const ct = headRes.headers.get('content-type') || '';
       if (!ct || ct.toLowerCase().startsWith('image/')) {
         return { ok: true, contentType: ct };
+      }
+      return { ok: false, status: headRes.status, reason: `non-image:${ct}` };
+    }
+
+    if (headRes.status === 405 || headRes.status === 403) {
+      const rangeRes = await fetchWithTimeout(url, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0' }
+      });
+      if (rangeRes.ok || rangeRes.status === 206) {
+        const ct = rangeRes.headers.get('content-type') || '';
+        if (!ct || ct.toLowerCase().startsWith('image/')) {
+          return { ok: true, contentType: ct };
+        }
+        return { ok: false, status: rangeRes.status, reason: `non-image:${ct}` };
+      }
+      return { ok: false, status: rangeRes.status, reason: `http:${rangeRes.status}` };
+    }
+
+    return { ok: false, status: headRes.status, reason: `http:${headRes.status}` };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'network-error' };
+  }
+}
+
+async function pickBestReachableCandidate(candidates, extHint) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+
+  for (const candidate of candidates) {
+    const probe = await probeImageUrl(candidate);
+    if (probe.ok) {
+      const mimeExt = Media.extensionFromMime(probe.contentType);
+      const urlExt = Media.extensionFromUrl(candidate);
+      return {
+        url: candidate,
+        ext: mimeExt || urlExt || extHint || 'jpg'
+      };
+    }
+  }
+
+  const lastCandidate = candidates[candidates.length - 1];
+  return {
+    url: lastCandidate,
+    ext: Media.extensionFromUrl(lastCandidate) || extHint || 'jpg'
+  };
+}
+
+async function downloadFile(url, filename) {
+  const downloadId = await chrome.downloads.download({
+    url,
+    filename,
+    conflictAction: 'uniquify',
+    saveAs: false
