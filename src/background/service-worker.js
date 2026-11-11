@@ -113,3 +113,47 @@ async function downloadFile(url, filename) {
     filename,
     conflictAction: 'uniquify',
     saveAs: false
+  });
+  if (typeof downloadId !== 'number') {
+    throw new Error('No download ID returned');
+  }
+  return downloadId;
+}
+
+async function ensureOffscreenDocument() {
+  if (!chrome.offscreen) {
+    throw new Error('Offscreen API unavailable');
+  }
+
+  if (typeof chrome.runtime.getContexts === 'function') {
+    const existing = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
+    });
+    if (existing.length > 0) return;
+  }
+
+  if (offscreenCreatingPromise) {
+    await offscreenCreatingPromise;
+    return;
+  }
+
+  offscreenCreatingPromise = chrome.offscreen.createDocument({
+    url: OFFSCREEN_PATH,
+    reasons: [chrome.offscreen.Reason.BLOBS],
+    justification: 'Combine Reddit DASH video and audio MP4 tracks locally into one playable file with sound.'
+  });
+
+  try {
+    await offscreenCreatingPromise;
+  } finally {
+    offscreenCreatingPromise = null;
+  }
+}
+
+function waitForDownloadComplete(downloadId) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
