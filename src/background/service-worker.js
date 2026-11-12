@@ -157,3 +157,57 @@ function waitForDownloadComplete(downloadId) {
     const finish = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      if (chrome.downloads?.onChanged) {
+        chrome.downloads.onChanged.removeListener(onChanged);
+      }
+      resolve();
+    };
+    const onChanged = (delta) => {
+      if (delta.id !== downloadId) return;
+      const nextState = delta.state?.current;
+      if (nextState === 'complete' || nextState === 'interrupted') {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, DOWNLOAD_WAIT_TIMEOUT_MS);
+    if (chrome.downloads?.onChanged) {
+      chrome.downloads.onChanged.addListener(onChanged);
+    } else {
+      finish();
+    }
+  });
+}
+
+async function resolveDashStreams(item) {
+  let videoCandidates = Array.isArray(item?.candidates) ? item.candidates.slice() : [];
+  let audioCandidates = Array.isArray(item?.audioCandidates) ? item.audioCandidates.slice() : [];
+
+  if (item?.dashUrl && canProbeHost(item.dashUrl)) {
+    try {
+      const res = await fetchWithTimeout(item.dashUrl, { method: 'GET' });
+      if (res.ok) {
+        const xmlText = await res.text();
+        const parsed = Media.parseDashManifest(xmlText, item.dashUrl);
+        if (parsed.videoUrls.length > 0) {
+          videoCandidates = [...parsed.videoUrls, ...videoCandidates.filter((u) => !parsed.videoUrls.includes(u))];
+        }
+        if (parsed.audioUrls.length > 0) {
+          audioCandidates = [...parsed.audioUrls, ...audioCandidates.filter((u) => !parsed.audioUrls.includes(u))];
+        }
+      }
+    } catch {
+      // Fall back to known DASH/CMAF sidecar URLs.
+    }
+  }
+
+  return { videoCandidates, audioCandidates };
+}
+
+async function downloadVideoItem(item, post, index, total, settings) {
+  const { videoCandidates, audioCandidates } = await resolveDashStreams(item);
+  if (videoCandidates.length === 0) {
+    throw new Error('No video stream URL found');
+  }
+
+  const ext = Media.normalizeExt(item.extHint) || 'mp4';
