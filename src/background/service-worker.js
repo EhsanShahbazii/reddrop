@@ -211,3 +211,56 @@ async function downloadVideoItem(item, post, index, total, settings) {
   }
 
   const ext = Media.normalizeExt(item.extHint) || 'mp4';
+  const filename = Media.buildDownloadPath({
+    subreddit: post.subreddit || 'reddit',
+    title: post.title || '',
+    postId: post.id || '',
+    index,
+    total,
+    ext,
+    organizeBySubreddit: settings.organizeBySubreddit
+  });
+
+  if (!item.expectAudio || !chrome.offscreen || audioCandidates.length === 0) {
+    await downloadFile(videoCandidates[0], filename);
+    return { hasAudio: false, mutedFallback: false };
+  }
+
+  await ensureOffscreenDocument();
+  const muxRes = await chrome.runtime.sendMessage({
+    target: 'offscreen',
+    type: 'REDDROP_OFFSCREEN_MUX',
+    videoCandidates,
+    audioCandidates,
+    expectAudio: true
+  });
+
+  if (!muxRes || !muxRes.ok) {
+    throw new Error(muxRes?.error || 'Could not download video');
+  }
+
+  if (muxRes.blobUrl) {
+    try {
+      const downloadId = await downloadFile(muxRes.blobUrl, filename);
+      await waitForDownloadComplete(downloadId);
+    } finally {
+      try {
+        await chrome.runtime.sendMessage({
+          target: 'offscreen',
+          type: 'REDDROP_OFFSCREEN_REVOKE',
+          blobUrl: muxRes.blobUrl
+        });
+      } catch {
+        // Offscreen document may already be closed.
+      }
+    }
+    return { hasAudio: true, mutedFallback: false };
+  }
+
+  if (muxRes.directUrl) {
+    await downloadFile(muxRes.directUrl, filename);
+    return { hasAudio: false, mutedFallback: Boolean(muxRes.muxError) };
+  }
+
+  throw new Error('No video output produced');
+}
