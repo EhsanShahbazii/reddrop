@@ -264,3 +264,56 @@ async function downloadVideoItem(item, post, index, total, settings) {
 
   throw new Error('No video output produced');
 }
+
+async function getSettings() {
+  const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
+  return {
+    organizeBySubreddit: Boolean(stored.organizeBySubreddit),
+    showButtonLabel: stored.showButtonLabel !== false,
+    saveFullGallery: stored.saveFullGallery !== false
+  };
+}
+
+async function recordSavedPost(postId, filesDownloaded) {
+  const data = await chrome.storage.local.get({
+    savedCount: 0,
+    savedPostIds: []
+  });
+
+  const nextCount = (Number(data.savedCount) || 0) + filesDownloaded;
+  const ids = Array.isArray(data.savedPostIds) ? data.savedPostIds.slice() : [];
+  if (postId) {
+    const existingIdx = ids.indexOf(postId);
+    if (existingIdx !== -1) ids.splice(existingIdx, 1);
+    ids.push(postId);
+    while (ids.length > MAX_SAVED_IDS) {
+      ids.shift();
+    }
+  }
+
+  await chrome.storage.local.set({
+    savedCount: nextCount,
+    savedPostIds: ids
+  });
+
+  return { savedCount: nextCount, savedPostIds: ids };
+}
+
+async function sendProgressToTab(tabId, payload) {
+  if (typeof tabId !== 'number') return;
+  try {
+    await chrome.tabs.sendMessage(tabId, {
+      type: 'REDDROP_PROGRESS',
+      ...payload
+    });
+  } catch {
+    // Tab may have navigated away or closed.
+  }
+}
+
+async function handleSavePost(message, sender) {
+  const tabId = sender?.tab?.id;
+  const post = message?.post || {};
+  const images = Array.isArray(message?.images) ? message.images : [];
+
+  if (images.length === 0) {
