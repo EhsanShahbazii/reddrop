@@ -317,3 +317,61 @@ async function handleSavePost(message, sender) {
   const images = Array.isArray(message?.images) ? message.images : [];
 
   if (images.length === 0) {
+    return { ok: false, error: 'No downloadable media found on this post.' };
+  }
+
+  const settings = await getSettings();
+  const total = images.length;
+  let saved = 0;
+  let failed = 0;
+  let videoMutedFallback = false;
+  const errors = [];
+
+  for (let i = 0; i < total; i += 1) {
+    const item = images[i];
+    await sendProgressToTab(tabId, {
+      postId: post.id,
+      current: i + 1,
+      total
+    });
+
+    try {
+      if (item?.kind === 'video') {
+        const videoOut = await downloadVideoItem(item, post, i, total, settings);
+        if (videoOut.mutedFallback) videoMutedFallback = true;
+        saved += 1;
+      } else {
+        const resolved = await pickBestReachableCandidate(item?.candidates || [], item?.extHint || 'jpg');
+        if (!resolved) {
+          failed += 1;
+          errors.push(`Item ${i + 1}: no reachable URL`);
+          continue;
+        }
+
+        const filename = Media.buildDownloadPath({
+          subreddit: post.subreddit || 'reddit',
+          title: post.title || '',
+          postId: post.id || '',
+          index: i,
+          total,
+          ext: resolved.ext,
+          organizeBySubreddit: settings.organizeBySubreddit
+        });
+
+        await downloadFile(resolved.url, filename);
+        saved += 1;
+      }
+
+      if (i < total - 1) {
+        await delay(DOWNLOAD_GAP_MS);
+      }
+    } catch (err) {
+      failed += 1;
+      errors.push(err?.message || `Item ${i + 1} failed`);
+    }
+  }
+
+  if (saved > 0) {
+    await recordSavedPost(post.id, saved);
+  }
+
