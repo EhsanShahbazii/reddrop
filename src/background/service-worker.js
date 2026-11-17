@@ -375,3 +375,70 @@ async function handleSavePost(message, sender) {
     await recordSavedPost(post.id, saved);
   }
 
+  return {
+    ok: saved > 0,
+    saved,
+    failed,
+    total,
+    videoMutedFallback,
+    error: saved === 0 ? (errors[0] || 'Could not save media.') : ''
+  };
+}
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  if (details.reason === 'install') {
+    await chrome.storage.local.set({
+      ...DEFAULT_SETTINGS,
+      savedCount: 0,
+      savedPostIds: []
+    });
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || message.target === 'offscreen' || typeof message.type !== 'string') return false;
+
+  if (message.type === 'REDDROP_SAVE_POST') {
+    (async () => {
+      try {
+        const result = await handleSavePost(message, sender);
+        sendResponse(result);
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Unexpected error.' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REDDROP_OPEN_FOLDER') {
+    (async () => {
+      try {
+        chrome.downloads.showDefaultFolder();
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Unable to open folder.' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REDDROP_GET_STATE') {
+    (async () => {
+      try {
+        const settings = await getSettings();
+        const stats = await chrome.storage.local.get({ savedCount: 0, savedPostIds: [] });
+        sendResponse({
+          ok: true,
+          settings,
+          savedCount: Number(stats.savedCount) || 0,
+          savedPostIds: Array.isArray(stats.savedPostIds) ? stats.savedPostIds : []
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Failed to read state.' });
+      }
+    })();
+    return true;
+  }
+
+  return false;
+});
