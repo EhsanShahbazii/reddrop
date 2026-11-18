@@ -2,8 +2,9 @@
   "manifest_version": 3,
   "name": "Reddrop — Reddit Media Saver",
   "short_name": "Reddrop",
-  "version": "0.1.0",
-  "description": "Download original-quality Reddit images in one click.",
+  "version": "0.3.0",
+  "description": "Download original-quality Reddit images, galleries, and videos.",
   "permissions": ["downloads", "storage"],
-  "host_permissions": ["https://www.reddit.com/*", "https://i.redd.it/*"]
+  "host_permissions": ["https://www.reddit.com/*", "https://sh.reddit.com/*", "https://old.reddit.com/*", "https://i.redd.it/*", "https://preview.redd.it/*", "https://external-preview.redd.it/*", "https://i.imgur.com/*"],
+  "background": { "service_worker": "src/background/service-worker.js" }
 }
