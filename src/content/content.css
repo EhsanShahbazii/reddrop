@@ -1,0 +1,115 @@
+/* Reddrop — light DOM styles (fallback container, old.reddit.com, batch bar & toast) */
+
+.reddrop-old-item a.reddrop-old-btn,
+.reddrop-old-item a.reddrop-old-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: #7c848a;
+  font-weight: 700;
+  text-decoration: none;
+  border-radius: 3px;
+  padding: 0 3px;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.reddrop-old-item a.reddrop-old-btn:hover,
+.reddrop-old-item a.reddrop-old-btn:focus-visible,
+.reddrop-old-item a.reddrop-old-select:hover,
+.reddrop-old-item a.reddrop-old-select:focus-visible {
+  color: #e03a2e;
+  background-color: rgba(255, 69, 0, 0.08);
+  outline: none;
+}
+
+.reddrop-old-item a.reddrop-old-btn[data-state="saved"],
+.reddrop-old-item a.reddrop-old-btn[data-state="done"] {
+  color: #15803d;
+}
+
+.reddrop-old-item a.reddrop-old-btn[data-state="error"],
+.reddrop-old-item a.reddrop-old-select[aria-pressed="true"] {
+  color: #d9381e;
+}
+
+.reddrop-old-item a.reddrop-old-btn[data-state="loading"] {
+  opacity: 0.72;
+  cursor: progress;
+}
+
+.reddrop-old-icon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.reddrop-fallback-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 6px 12px 10px;
+}
+
+.reddrop-action-group {
+  position: relative;
+  z-index: 20;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.reddrop-save-btn {
+  position: relative;
+  z-index: 21;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 12px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.05);
+  color: #111827;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  flex: none;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+
+.reddrop-save-btn[data-icon-only="true"] {
+  width: 32px;
+  padding: 0;
+}
+
+.reddrop-save-btn[data-reddrop-theme="dark"] {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f3f4f6;
+}
+
+.reddrop-save-btn:hover {
+  background: rgba(255, 69, 0, 0.12);
+  border-color: rgba(255, 69, 0, 0.36);
+  color: #c7320d;
+}
+
+.reddrop-save-btn[data-reddrop-theme="dark"]:hover {
+  background: rgba(255, 87, 34, 0.2);
+  border-color: rgba(255, 112, 67, 0.5);
+  color: #ffab91;
+}
+
+.reddrop-save-btn:active {
+  transform: scale(0.96);
+}
