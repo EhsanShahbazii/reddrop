@@ -113,3 +113,126 @@
 .reddrop-save-btn:active {
   transform: scale(0.96);
 }
+
+.reddrop-save-btn:focus-visible,
+.reddrop-select-btn:focus-visible {
+  outline: 2px solid #ff4500;
+  outline-offset: 2px;
+}
+
+.reddrop-save-btn[data-state="saved"],
+.reddrop-save-btn[data-state="done"] {
+  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(22, 163, 74, 0.34);
+  color: #166534;
+}
+
+.reddrop-save-btn[data-reddrop-theme="dark"][data-state="saved"],
+.reddrop-save-btn[data-reddrop-theme="dark"][data-state="done"] {
+  background: rgba(74, 222, 128, 0.16);
+  border-color: rgba(74, 222, 128, 0.4);
+  color: #86efac;
+}
+
+.reddrop-save-btn[data-state="error"] {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(220, 38, 38, 0.42);
+  color: #b91c1c;
+}
+
+.reddrop-save-btn[data-reddrop-theme="dark"][data-state="error"] {
+  color: #fca5a5;
+}
+
+.reddrop-save-btn[data-state="loading"] {
+  cursor: progress;
+}
+
+.reddrop-save-btn .reddrop-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.reddrop-save-btn .reddrop-label:empty,
+.reddrop-save-btn[data-icon-only="true"] .reddrop-label {
+  display: none;
+}
+
+.reddrop-select-btn {
+  position: relative;
+  z-index: 21;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1.5px solid rgba(15, 23, 42, 0.24);
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.04);
+  color: transparent;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.reddrop-select-btn[data-reddrop-theme="dark"] {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.reddrop-select-btn:hover {
+  border-color: #ff4500;
+  background: rgba(255, 69, 0, 0.1);
+}
+
+.reddrop-select-btn[aria-pressed="true"] {
+  background: #e03a2e;
+  border-color: #e03a2e;
+  color: #ffffff;
+}
+
+.reddrop-select-btn[data-reddrop-theme="dark"][aria-pressed="true"] {
+  background: #ff5722;
+  border-color: #ff8a65;
+  color: #ffffff;
+}
+
+.reddrop-select-btn:active {
+  transform: scale(0.92);
+}
+
+.reddrop-toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%) translateY(10px);
+  z-index: 2147483647;
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: #0d1117;
+  color: #f9fafb;
+  border: 1px solid rgba(255, 87, 34, 0.42);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.reddrop-toast[data-visible="true"] {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.reddrop-toast[data-kind="error"] {
+  background: #450a0a;
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+body:has(.reddrop-batch-bar[data-visible="true"]) .reddrop-toast {
+  bottom: 76px;
