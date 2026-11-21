@@ -236,3 +236,150 @@
 
 body:has(.reddrop-batch-bar[data-visible="true"]) .reddrop-toast {
   bottom: 76px;
+}
+
+.reddrop-batch-bar {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%) translateY(18px);
+  z-index: 2147483646;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 999px;
+  background: rgba(13, 17, 23, 0.96);
+  backdrop-filter: blur(12px);
+  color: #f9fafb;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.4);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reddrop-batch-bar[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+
+.reddrop-batch-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #e5e7eb;
+}
+
+.reddrop-batch-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 69, 0, 0.22);
+  border: 1px solid rgba(255, 112, 67, 0.55);
+  color: #ffab91;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.reddrop-batch-dl {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ff5722, #d9381e);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 140ms ease, transform 120ms ease;
+}
+
+.reddrop-batch-dl:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.reddrop-batch-dl:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.reddrop-batch-dl:disabled {
+  opacity: 0.78;
+  cursor: progress;
+}
+
+.reddrop-batch-dl:focus-visible,
+.reddrop-batch-clear:focus-visible {
+  outline: 2px solid #ff8a65;
+  outline-offset: 2px;
+}
+
+.reddrop-batch-clear {
+  appearance: none;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e5e7eb;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.reddrop-batch-clear:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.reddrop-batch-clear:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.reddrop-batch-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.reddrop-batch-spin {
+  animation: reddrop-global-rotate 0.85s linear infinite;
+  transform-origin: center;
+}
+
+@keyframes reddrop-global-rotate {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reddrop-save-btn,
+  .reddrop-select-btn,
+  .reddrop-old-item a.reddrop-old-btn,
+  .reddrop-old-item a.reddrop-old-select,
+  .reddrop-batch-bar,
+  .reddrop-batch-dl,
+  .reddrop-batch-clear,
+  .reddrop-toast {
+    transition: none;
+  }
+  .reddrop-batch-spin {
+    animation: none;
+  }
+}
