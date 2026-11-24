@@ -208,3 +208,188 @@
       '<svg class="reddrop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
     retry:
       '<svg class="reddrop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0 2.3 5.7"/><path d="M20 4v7h-7"/></svg>'
+  };
+
+  const TEXT = {
+    save: 'Save',
+    saveCount: (n) => `Save ${n}`,
+    saving: 'Saving…',
+    saved: 'Saved',
+    savedCount: (n) => `Saved ${n}`,
+    retry: 'Retry',
+    titleIdle: 'Save original-quality media to Downloads/Reddrop',
+    titleIdleVideo: 'Save highest-quality video with audio',
+    titleIdleGallery: (n) => `Save all ${n} items at original quality`,
+    titleSaved: 'Already saved — click to download again',
+    titleError: 'Download failed — click to retry',
+    toastSavedOne: 'Saved at original quality.',
+    toastSavedMuted: 'Video saved (audio track could not be merged).',
+    toastSavedMany: (n) => `Saved ${n} files at original quality.`,
+    toastError: 'Could not save this post. Please try again.',
+    selectPost: 'Select post for batch download',
+    selectedPost: 'Selected — click to deselect',
+    oldSelect: 'select',
+    oldSelected: 'selected',
+    batchSelectedOne: 'post selected',
+    batchSelectedMany: 'posts selected',
+    batchDownload: 'Download All',
+    batchDownloading: (cur, total) => `Downloading ${cur}/${total}…`,
+    batchClear: 'Clear',
+    batchDone: (files, posts) => `Saved ${files} file${files === 1 ? '' : 's'} from ${posts} post${posts === 1 ? '' : 's'}.`,
+    batchPartial: (savedPosts, failedPosts) => `Saved ${savedPosts} post${savedPosts === 1 ? '' : 's'}. ${failedPosts} failed — click Download All to retry.`
+  };
+
+  const state = {
+    settings: {
+      organizeBySubreddit: false,
+      showButtonLabel: true,
+      saveFullGallery: true
+    },
+    savedPostIds: new Set(),
+    jsonCache: new Map(),
+    buttonsByPostId: new Map(),
+    selectButtonsByPostId: new Map(),
+    selectedPosts: new Map(),
+    batchDownloading: false,
+    batchProgress: null,
+    toastTimer: null,
+    isOldReddit: location.hostname.toLowerCase() === 'old.reddit.com',
+    scanScheduled: false,
+    scanning: false,
+    pendingScan: false
+  };
+
+  function detectTheme() {
+    const htmlClasses = document.documentElement.classList;
+    if (htmlClasses.contains('theme-dark')) return 'dark';
+    if (htmlClasses.contains('theme-light')) return 'light';
+
+    try {
+      const bg = getComputedStyle(document.body).backgroundColor || '';
+      const match = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (match) {
+        const lum = (0.299 * Number(match[1]) + 0.587 * Number(match[2]) + 0.114 * Number(match[3])) / 255;
+        return lum < 0.45 ? 'dark' : 'light';
+      }
+    } catch {
+      // Ignore style read errors.
+    }
+
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+
+  function ensureShadowStyles(root) {
+    if (!root || !(root instanceof ShadowRoot)) return;
+    if (root.querySelector(`style[${STYLE_ATTR}]`)) return;
+    const style = document.createElement('style');
+    style.setAttribute(STYLE_ATTR, '1');
+    style.textContent = SHADOW_CSS;
+    root.appendChild(style);
+  }
+
+  function showToast(message, kind = 'success') {
+    if (!document.body) return;
+    let toast = document.querySelector('.reddrop-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.className = 'reddrop-toast';
+      toast.setAttribute('role', 'status');
+      toast.setAttribute('aria-live', 'polite');
+      document.body.appendChild(toast);
+    }
+    toast.dataset.kind = kind;
+    toast.textContent = message;
+    toast.dataset.visible = 'true';
+
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      toast.dataset.visible = 'false';
+    }, 2600);
+  }
+
+  function spawnPulse(btn) {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
+    const palette = ['#ff7043', '#4ade80', '#ffffff', '#ffab91'];
+    const vectors = [
+      [-16, -15],
+      [0, -20],
+      [16, -14],
+      [20, 4],
+      [-20, 5]
+    ];
+    for (let i = 0; i < vectors.length; i += 1) {
+      const dot = document.createElement('span');
+      dot.className = 'reddrop-spark';
+      dot.setAttribute('aria-hidden', 'true');
+      dot.style.setProperty('--dx', `${vectors[i][0]}px`);
+      dot.style.setProperty('--dy', `${vectors[i][1]}px`);
+      dot.style.setProperty('--spark-color', palette[i % palette.length]);
+      btn.appendChild(dot);
+      setTimeout(() => dot.remove(), 620);
+    }
+  }
+
+  function escapeText(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function setButtonVisual(btn, mode, extra = {}) {
+    if (!btn) return;
+    const theme = detectTheme();
+    const galleryCount = Number(btn.dataset.galleryCount) || 0;
+    const isOld = btn.classList.contains('reddrop-old-btn');
+    const isVideo = btn.dataset.mediaKind === 'video';
+
+    btn.dataset.state = mode;
+    btn.dataset.reddropTheme = theme;
+    btn.dataset.iconOnly = (!isOld && !state.settings.showButtonLabel && mode !== 'loading') ? 'true' : 'false';
+
+    let iconSvg = ICONS.download;
+    let label = galleryCount > 1 && state.settings.saveFullGallery ? TEXT.saveCount(galleryCount) : TEXT.save;
+    let ariaTitle = galleryCount > 1 && state.settings.saveFullGallery
+      ? TEXT.titleIdleGallery(galleryCount)
+      : (isVideo ? TEXT.titleIdleVideo : TEXT.titleIdle);
+
+    if (mode === 'loading') {
+      iconSvg = ICONS.spinner;
+      label = extra.total > 1 ? `${extra.current}/${extra.total}` : TEXT.saving;
+      ariaTitle = label;
+    } else if (mode === 'done') {
+      iconSvg = ICONS.check;
+      label = extra.saved > 1 ? TEXT.savedCount(extra.saved) : TEXT.saved;
+      ariaTitle = TEXT.titleSaved;
+    } else if (mode === 'saved') {
+      iconSvg = ICONS.check;
+      label = TEXT.saved;
+      ariaTitle = TEXT.titleSaved;
+    } else if (mode === 'error') {
+      iconSvg = ICONS.retry;
+      label = TEXT.retry;
+      ariaTitle = extra.error ? `${TEXT.titleError} (${extra.error})` : TEXT.titleError;
+    }
+
+    if (isOld) {
+      btn.innerHTML = `${iconSvg.replace('reddrop-icon', 'reddrop-old-icon')}<span>${escapeText(label.toLowerCase())}</span>`;
+    } else {
+      btn.innerHTML = `${iconSvg}<span class="reddrop-label">${escapeText(label)}</span>`;
+    }
+    btn.setAttribute('title', ariaTitle);
+    btn.setAttribute('aria-label', ariaTitle);
+  }
+
+  function registerButton(postId, btn) {
+    if (!postId || !btn) return;
+    let list = state.buttonsByPostId.get(postId);
+    if (!list) {
+      list = new Set();
+      state.buttonsByPostId.set(postId, list);
+    }
+    list.add(btn);
+  }
+
+  function registerSelectButton(postId, btn) {
