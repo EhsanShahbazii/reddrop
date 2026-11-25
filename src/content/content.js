@@ -393,3 +393,214 @@
   }
 
   function registerSelectButton(postId, btn) {
+    if (!postId || !btn) return;
+    let list = state.selectButtonsByPostId.get(postId);
+    if (!list) {
+      list = new Set();
+      state.selectButtonsByPostId.set(postId, list);
+    }
+    list.add(btn);
+  }
+
+  function setSelectButtonVisual(btn, isSelected) {
+    if (!btn) return;
+    const theme = detectTheme();
+    const isOld = btn.classList.contains('reddrop-old-select');
+    btn.dataset.reddropTheme = theme;
+    btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+    const title = isSelected ? TEXT.selectedPost : TEXT.selectPost;
+    btn.setAttribute('title', title);
+    btn.setAttribute('aria-label', title);
+
+    if (isOld) {
+      btn.textContent = isSelected ? `✓ ${TEXT.oldSelected}` : `○ ${TEXT.oldSelect}`;
+    } else {
+      btn.innerHTML = ICONS.check;
+    }
+  }
+
+  function blockEvent(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') {
+      e.stopImmediatePropagation();
+    }
+  }
+
+  function findReddropControlInEvent(e) {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    for (const node of path) {
+      if (node && node.nodeType === 1 && typeof node.hasAttribute === 'function') {
+        if (node.hasAttribute(SELECT_ATTR)) {
+          return { kind: 'select', el: node };
+        }
+        if (node.hasAttribute(BTN_ATTR)) {
+          return { kind: 'save', el: node };
+        }
+      }
+    }
+    return null;
+  }
+
+  function shieldButtonEvents(el, onClick) {
+    const quietEvents = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'auxclick'];
+    for (const type of quietEvents) {
+      el.addEventListener(type, (e) => {
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') {
+          e.stopImmediatePropagation();
+        }
+      }, { capture: true });
+    }
+    el.addEventListener('click', (e) => {
+      blockEvent(e);
+      onClick(e);
+    }, { capture: true });
+  }
+
+  function ensureBatchBar() {
+    if (!document.body) return null;
+    let bar = document.querySelector('.reddrop-batch-bar');
+    if (bar) return bar;
+
+    bar = document.createElement('div');
+    bar.className = 'reddrop-batch-bar';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'Batch download');
+    bar.dataset.visible = 'false';
+
+    bar.innerHTML = `
+      <span class="reddrop-batch-count">
+        <span class="reddrop-batch-badge" data-role="badge">0</span>
+        <span data-role="count-text"></span>
+      </span>
+      <button type="button" class="reddrop-batch-dl" data-role="download"></button>
+      <button type="button" class="reddrop-batch-clear" data-role="clear"></button>
+    `;
+
+    bar.querySelector('[data-role="download"]').addEventListener('click', (e) => {
+      blockEvent(e);
+      handleBatchDownload();
+    });
+
+    bar.querySelector('[data-role="clear"]').addEventListener('click', (e) => {
+      blockEvent(e);
+      if (state.batchDownloading) return;
+      clearSelection();
+    });
+
+    document.body.appendChild(bar);
+    return bar;
+  }
+
+  function updateBatchBar() {
+    const count = state.selectedPosts.size;
+    const bar = count > 0 || state.batchDownloading ? ensureBatchBar() : document.querySelector('.reddrop-batch-bar');
+    if (!bar) return;
+
+    bar.dataset.visible = count > 0 || state.batchDownloading ? 'true' : 'false';
+
+    const badge = bar.querySelector('[data-role="badge"]');
+    const countText = bar.querySelector('[data-role="count-text"]');
+    const dlBtn = bar.querySelector('[data-role="download"]');
+    const clearBtn = bar.querySelector('[data-role="clear"]');
+
+    if (badge) badge.textContent = String(count);
+    if (countText) {
+      countText.textContent = count === 1 ? TEXT.batchSelectedOne : TEXT.batchSelectedMany;
+    }
+    if (dlBtn) {
+      dlBtn.disabled = state.batchDownloading;
+      if (state.batchDownloading && state.batchProgress) {
+        const icon = ICONS.spinner.replace('reddrop-icon reddrop-spin', 'reddrop-batch-icon reddrop-batch-spin');
+        dlBtn.innerHTML = `${icon}<span>${escapeText(TEXT.batchDownloading(state.batchProgress.current, state.batchProgress.total))}</span>`;
+      } else {
+        const icon = ICONS.download.replace('reddrop-icon', 'reddrop-batch-icon');
+        dlBtn.innerHTML = `${icon}<span>${escapeText(TEXT.batchDownload)}</span>`;
+      }
+    }
+    if (clearBtn) {
+      clearBtn.disabled = state.batchDownloading;
+      clearBtn.textContent = TEXT.batchClear;
+    }
+  }
+
+  function syncPostSelectButtons(postId, isSelected) {
+    const set = state.selectButtonsByPostId.get(postId);
+    if (!set) return;
+    for (const btn of set) {
+      if (btn.isConnected) {
+        setSelectButtonVisual(btn, isSelected);
+      }
+    }
+  }
+
+  function togglePostSelection(postId, getDomInfo, postEl) {
+    if (state.batchDownloading || !postId) return;
+
+    if (state.selectedPosts.has(postId)) {
+      state.selectedPosts.delete(postId);
+      syncPostSelectButtons(postId, false);
+    } else {
+      const snapshot = getDomInfo();
+      if (!snapshot) return;
+      state.selectedPosts.set(postId, {
+        postId,
+        domInfo: snapshot,
+        postEl
+      });
+      syncPostSelectButtons(postId, true);
+    }
+
+    updateBatchBar();
+  }
+
+  function clearSelection() {
+    const ids = Array.from(state.selectedPosts.keys());
+    state.selectedPosts.clear();
+    for (const id of ids) {
+      syncPostSelectButtons(id, false);
+    }
+    updateBatchBar();
+  }
+
+  function setPostButtonsState(postId, mode, extra = {}) {
+    const set = state.buttonsByPostId.get(postId);
+    if (!set) return;
+    for (const btn of set) {
+      if (btn.isConnected) {
+        setButtonVisual(btn, mode, extra);
+      }
+    }
+  }
+
+  async function handleBatchDownload() {
+    if (state.batchDownloading || state.selectedPosts.size === 0) return;
+
+    const entries = Array.from(state.selectedPosts.values());
+    const totalPosts = entries.length;
+
+    state.batchDownloading = true;
+    state.batchProgress = { current: 0, total: totalPosts };
+    updateBatchBar();
+
+    let totalFilesSaved = 0;
+    let savedPosts = 0;
+    let failedPosts = 0;
+
+    try {
+      for (let i = 0; i < totalPosts; i += 1) {
+        const entry = entries[i];
+        state.batchProgress = { current: i + 1, total: totalPosts };
+        updateBatchBar();
+
+        setPostButtonsState(entry.postId, 'loading', { current: 1, total: 1 });
+
+        try {
+          const domInfo = (entry.postEl && entry.postEl.isConnected)
+            ? (state.isOldReddit ? extractOldRedditPostInfo(entry.postEl) : extractShredditPostInfo(entry.postEl)) || entry.domInfo
+            : entry.domInfo;
+
+          const resolved = await resolveImagesForPost(domInfo, entry.postEl);
+          if (!resolved || !Array.isArray(resolved.images) || resolved.images.length === 0) {
+            throw new Error('No media found');
