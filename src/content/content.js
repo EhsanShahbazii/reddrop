@@ -604,3 +604,214 @@
           const resolved = await resolveImagesForPost(domInfo, entry.postEl);
           if (!resolved || !Array.isArray(resolved.images) || resolved.images.length === 0) {
             throw new Error('No media found');
+          }
+
+          const postMeta = {
+            id: resolved.post?.id || domInfo.postId || entry.postId,
+            title: resolved.post?.title || domInfo.title || '',
+            subreddit: resolved.post?.subreddit || domInfo.subreddit || 'reddit',
+            permalink: resolved.post?.permalink || domInfo.permalink || ''
+          };
+
+          const response = await chrome.runtime.sendMessage({
+            type: 'REDDROP_SAVE_POST',
+            post: postMeta,
+            images: resolved.images
+          });
+
+          if (response && response.ok) {
+            savedPosts += 1;
+            totalFilesSaved += response.saved || resolved.images.length;
+            state.savedPostIds.add(postMeta.id);
+            state.selectedPosts.delete(entry.postId);
+            syncPostSelectButtons(entry.postId, false);
+            setPostButtonsState(entry.postId, 'saved');
+          } else {
+            throw new Error(response?.error || 'Download failed');
+          }
+        } catch (err) {
+          failedPosts += 1;
+          setPostButtonsState(entry.postId, 'error', { error: err?.message || '' });
+        }
+      }
+    } finally {
+      state.batchDownloading = false;
+      state.batchProgress = null;
+      updateBatchBar();
+    }
+
+    if (failedPosts === 0 && savedPosts > 0) {
+      showToast(TEXT.batchDone(totalFilesSaved, savedPosts), 'success');
+    } else if (failedPosts > 0) {
+      showToast(TEXT.batchPartial(savedPosts, failedPosts), 'error');
+    }
+  }
+
+  function extractBestImgSrc(img) {
+    if (!img) return '';
+    const srcset = img.getAttribute('srcset') || img.getAttribute('data-lazy-srcset') || '';
+    if (srcset) {
+      const best = Media.pickBestSrcsetUrl(srcset);
+      if (best) return best;
+    }
+    return img.getAttribute('data-lazy-src') || img.currentSrc || img.getAttribute('src') || '';
+  }
+
+  function getPostImageElements(post) {
+    const candidates = post.querySelectorAll(
+      'gallery-carousel img, shreddit-media-lightbox-listener img, img.media-lightbox-img, [slot="post-media-container"] img, [slot="text-body"] img, .md img'
+    );
+    const results = [];
+    for (const img of candidates) {
+      if (img.closest('shreddit-comment')) continue;
+      const src = extractBestImgSrc(img);
+      if (!src || Media.isAvatarOrStaticAsset(src)) continue;
+      results.push({ img, src });
+    }
+    return results;
+  }
+
+  function extractPostVideoUrls(post) {
+    const urls = [];
+    const players = post.querySelectorAll('shreddit-player, shreddit-player-2, video');
+    for (const el of players) {
+      if (el.closest('shreddit-comment')) continue;
+      for (const attr of ['src', 'data-hls-url', 'data-dash-url']) {
+        const val = el.getAttribute(attr);
+        if (val && !urls.includes(val)) urls.push(val);
+      }
+      const packaged = el.getAttribute('packaged-media-json') || '';
+      if (packaged) {
+        const match = packaged.match(/https?:\/\/v\.redd\.it\/[a-zA-Z0-9_-]+/);
+        if (match && !urls.includes(match[0])) urls.push(match[0]);
+      }
+      for (const srcEl of el.querySelectorAll('source[src]')) {
+        const s = srcEl.getAttribute('src');
+        if (s && !urls.includes(s)) urls.push(s);
+      }
+    }
+    return urls;
+  }
+
+  function countGallerySlides(post) {
+    const carousel = post.querySelector('gallery-carousel');
+    if (!carousel) return 0;
+    const directItems = carousel.querySelectorAll('ul > li, [slot^="page-"]');
+    if (directItems.length > 1) return directItems.length;
+    const imgs = carousel.querySelectorAll('img');
+    const seen = new Set();
+    for (const img of imgs) {
+      const src = extractBestImgSrc(img);
+      if (!src || Media.isAvatarOrStaticAsset(src)) continue;
+      seen.add(src.split('?')[0]);
+    }
+    return seen.size;
+  }
+
+  function getVisibleGallerySlideIndex(post) {
+    const carousel = post.querySelector('gallery-carousel');
+    if (!carousel) return 0;
+
+    const slides = Array.from(carousel.querySelectorAll('ul > li, [slot^="page-"]'));
+    if (slides.length === 0) return 0;
+
+    const ariaIndex = slides.findIndex((el) => el.getAttribute('aria-hidden') === 'false');
+    if (ariaIndex !== -1 && slides.filter((el) => el.getAttribute('aria-hidden') === 'false').length === 1) {
+      return ariaIndex;
+    }
+
+    const cRect = carousel.getBoundingClientRect();
+    if (cRect.width > 0) {
+      const cCenter = cRect.left + cRect.width / 2;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < slides.length; i += 1) {
+        const sRect = slides[i].getBoundingClientRect();
+        if (sRect.width === 0) continue;
+        const dist = Math.abs(sRect.left + sRect.width / 2 - cCenter);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
+    }
+
+    return 0;
+  }
+
+  function extractShredditPostInfo(post) {
+    if (!post || post.tagName.toLowerCase() !== 'shreddit-post') return null;
+    if (post.hasAttribute('promoted') || post.hasAttribute('is-ad')) return null;
+
+    const postType = (post.getAttribute('post-type') || '').toLowerCase();
+    const contentHref = Media.decodeHtmlEntities(post.getAttribute('content-href') || '');
+    const permalink = post.getAttribute('permalink') || '';
+    const permalinkMatch = permalink.match(/\/comments\/([a-z0-9]+)/i);
+    const postId = Media.cleanPostId(
+      post.getAttribute('id') ||
+      post.getAttribute('thing-id') ||
+      post.getAttribute('data-fullname') ||
+      (permalinkMatch ? permalinkMatch[1] : '') ||
+      permalink ||
+      ''
+    );
+    const title = Media.decodeHtmlEntities(post.getAttribute('post-title') || '');
+    const subreddit = Media.cleanSubredditName(post.getAttribute('subreddit-prefixed-name') || post.getAttribute('subreddit-name') || '');
+    const isCrosspost = Boolean(
+      post.hasAttribute('crosspost-origin') ||
+      post.querySelector('shreddit-post') ||
+      (postType === 'crosspost')
+    );
+
+    const hasGallery =
+      Boolean(post.querySelector('gallery-carousel')) ||
+      postType === 'gallery' ||
+      /\/gallery\/[a-z0-9]+/i.test(contentHref);
+    const videoUrls = extractPostVideoUrls(post);
+    const hasVideo =
+      postType === 'video' ||
+      postType === 'gif' ||
+      Boolean(post.querySelector('shreddit-player, shreddit-player-2')) ||
+      Boolean(Media.extractRedditVideoId(contentHref)) ||
+      Media.isDirectVideoUrl(contentHref) ||
+      videoUrls.length > 0;
+    const domMedia = getPostImageElements(post);
+    const mediaUrls = [];
+    for (const entry of domMedia) {
+      if (!mediaUrls.includes(entry.src)) mediaUrls.push(entry.src);
+    }
+
+    const directImageLink = Media.isDirectImageUrl(contentHref);
+    const hasMedia =
+      hasGallery ||
+      hasVideo ||
+      postType === 'image' ||
+      (postType === 'multi_media' && (mediaUrls.length > 0 || videoUrls.length > 0)) ||
+      directImageLink ||
+      ((postType === 'text' || postType === 'self' || isCrosspost) && mediaUrls.length > 0) ||
+      (Boolean(post.querySelector('img.media-lightbox-img')) && mediaUrls.length > 0);
+
+    if (!hasMedia) return null;
+
+    const galleryCount = hasGallery ? countGallerySlides(post) : 0;
+    const resolvedPostType = hasGallery ? 'gallery' : (hasVideo ? 'video' : (postType || (directImageLink ? 'image' : '')));
+
+    return {
+      postId,
+      postType: resolvedPostType,
+      contentHref,
+      permalink,
+      title,
+      subreddit,
+      isCrosspost,
+      mediaUrls,
+      videoUrls,
+      imageCount: Math.max(galleryCount, mediaUrls.length, hasVideo ? 1 : 0)
+    };
+  }
+
+  function findShredditActionBar(post, allowFallback = false) {
+    const roots = [];
+    if (post.shadowRoot) roots.push(post.shadowRoot);
+    roots.push(post);
