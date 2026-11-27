@@ -815,3 +815,214 @@
     const roots = [];
     if (post.shadowRoot) roots.push(post.shadowRoot);
     roots.push(post);
+
+    const directSelectors = [
+      '[data-testid="action-row"]',
+      '[name="action-row"]',
+      '[slot="action-bar"]',
+      '[data-post-click-location="action-bar"]',
+      'reddit-action-bar'
+    ];
+
+    for (const root of roots) {
+      for (const selector of directSelectors) {
+        const el = root.querySelector(selector);
+        if (el) {
+          return { container: el, root, isFallback: false };
+        }
+      }
+    }
+
+    const anchorSelectors = [
+      'slot[name="share-button"]',
+      'shreddit-post-share-button',
+      'button[data-click-id="share"]',
+      'slot[name="award-button"]',
+      'button[aria-label*="Share" i]',
+      'a[data-post-click-location="comments-button"]'
+    ];
+
+    for (const root of roots) {
+      for (const selector of anchorSelectors) {
+        const anchor = root.querySelector(selector);
+        if (!anchor) continue;
+        let current = anchor.parentElement;
+        while (current && current !== root && current !== post) {
+          const style = getComputedStyle(current);
+          if ((style.display === 'flex' || style.display === 'inline-flex') && style.flexDirection.startsWith('row')) {
+            return { container: current, root, isFallback: false };
+          }
+          current = current.parentElement;
+        }
+        if (anchor.parentElement && anchor.parentElement !== post) {
+          return { container: anchor.parentElement, root, isFallback: false };
+        }
+      }
+    }
+
+    if (!allowFallback) return null;
+
+    const hostRoot = post.shadowRoot || post;
+    let fallback = hostRoot.querySelector('.reddrop-fallback-bar');
+    if (!fallback) {
+      fallback = document.createElement('div');
+      fallback.className = 'reddrop-fallback-bar';
+      hostRoot.appendChild(fallback);
+    }
+    return { container: fallback, root: hostRoot, isFallback: true };
+  }
+
+  async function fetchPostJson(permalink) {
+    const jsonUrl = Media.buildJsonUrl(permalink);
+    if (!jsonUrl) return null;
+
+    if (state.jsonCache.has(jsonUrl)) {
+      return state.jsonCache.get(jsonUrl);
+    }
+
+    const res = await fetch(jsonUrl, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const payload = await res.json();
+    if (state.jsonCache.size > 60) {
+      const oldestKey = state.jsonCache.keys().next().value;
+      state.jsonCache.delete(oldestKey);
+    }
+    state.jsonCache.set(jsonUrl, payload);
+    return payload;
+  }
+
+  async function resolveImagesForPost(domInfo, postEl) {
+    let resolved = null;
+
+    if (Media.needsJsonLookup(domInfo) && domInfo.permalink) {
+      try {
+        const jsonPayload = await fetchPostJson(domInfo.permalink);
+        const fromJson = Media.resolvePostFromJson(jsonPayload);
+        if (fromJson && fromJson.images.length > 0) {
+          resolved = fromJson;
+        }
+      } catch {
+        // Fall back to DOM extraction when JSON endpoint is unavailable or rate-limited.
+      }
+    }
+
+    if (!resolved) {
+      resolved = Media.resolveFromDomFallback(domInfo);
+    }
+
+    if (
+      resolved.images.length > 1 &&
+      domInfo.postType === 'gallery' &&
+      !state.settings.saveFullGallery &&
+      postEl
+    ) {
+      const slideIdx = Math.min(getVisibleGallerySlideIndex(postEl), resolved.images.length - 1);
+      resolved = {
+        post: resolved.post,
+        images: [resolved.images[Math.max(0, slideIdx)]]
+      };
+    }
+
+    return resolved;
+  }
+
+  async function handleButtonClick(btn, getDomInfo, postEl) {
+    if (btn.dataset.state === 'loading') return;
+
+    const domInfo = getDomInfo();
+    if (!domInfo) {
+      setButtonVisual(btn, 'error', { error: 'Missing post info' });
+      return;
+    }
+
+    setButtonVisual(btn, 'loading', { current: 1, total: 1 });
+
+    try {
+      const resolved = await resolveImagesForPost(domInfo, postEl);
+      if (!resolved || !Array.isArray(resolved.images) || resolved.images.length === 0) {
+        setButtonVisual(btn, 'error', { error: 'No media found' });
+        showToast(TEXT.toastError, 'error');
+        return;
+      }
+
+      const postMeta = {
+        id: resolved.post?.id || domInfo.postId || '',
+        title: resolved.post?.title || domInfo.title || '',
+        subreddit: resolved.post?.subreddit || domInfo.subreddit || 'reddit',
+        permalink: resolved.post?.permalink || domInfo.permalink || ''
+      };
+
+      const response = await chrome.runtime.sendMessage({
+        type: 'REDDROP_SAVE_POST',
+        post: postMeta,
+        images: resolved.images
+      });
+
+      if (response && response.ok) {
+        if (postMeta.id) {
+          state.savedPostIds.add(postMeta.id);
+        }
+        setButtonVisual(btn, 'done', { saved: response.saved || resolved.images.length });
+        spawnPulse(btn);
+        const toastMsg = response.videoMutedFallback
+          ? TEXT.toastSavedMuted
+          : (response.saved > 1 ? TEXT.toastSavedMany(response.saved) : TEXT.toastSavedOne);
+        showToast(toastMsg, 'success');
+        setTimeout(() => {
+          if (btn.dataset.state === 'done') {
+            setButtonVisual(btn, 'saved');
+          }
+        }, 2200);
+      } else {
+        setButtonVisual(btn, 'error', { error: response?.error || '' });
+        showToast(TEXT.toastError, 'error');
+      }
+    } catch (err) {
+      setButtonVisual(btn, 'error', { error: err?.message || '' });
+      showToast(TEXT.toastError, 'error');
+    }
+  }
+
+  function attachToShredditPost(post, allowFallback = false) {
+    if (!post) return;
+
+    if (post.getAttribute(INJECTED_POST_ATTR) === '1') {
+      const existingBtn = (post.shadowRoot || post).querySelector?.(`button[${BTN_ATTR}]`) || post.querySelector(`button[${BTN_ATTR}]`);
+      if (existingBtn && !existingBtn.dataset.galleryCount && post.getAttribute('post-type') === 'gallery') {
+        const count = countGallerySlides(post);
+        if (count > 1) {
+          existingBtn.dataset.galleryCount = String(count);
+          if (existingBtn.dataset.state === 'idle') {
+            setButtonVisual(existingBtn, 'idle');
+          }
+        }
+      }
+      return;
+    }
+
+    const info = extractShredditPostInfo(post);
+    if (!info) return;
+
+    const target = findShredditActionBar(post, allowFallback);
+    if (!target || !target.container) return;
+
+    if (target.container.querySelector(`button[${BTN_ATTR}]`)) {
+      post.setAttribute(INJECTED_POST_ATTR, '1');
+      return;
+    }
+
+    ensureShadowStyles(target.root);
+
+    const group = document.createElement('div');
+    group.className = 'reddrop-action-group';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'reddrop-save-btn';
+    btn.setAttribute(BTN_ATTR, '1');
+    btn.dataset.postId = info.postId;
