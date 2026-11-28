@@ -1026,3 +1026,161 @@
     btn.className = 'reddrop-save-btn';
     btn.setAttribute(BTN_ATTR, '1');
     btn.dataset.postId = info.postId;
+    if (info.postType === 'video') {
+      btn.dataset.mediaKind = 'video';
+    }
+    if (info.postType === 'gallery' && info.imageCount > 1) {
+      btn.dataset.galleryCount = String(info.imageCount);
+    }
+
+    const initialMode = info.postId && state.savedPostIds.has(info.postId) ? 'saved' : 'idle';
+    setButtonVisual(btn, initialMode);
+    shieldButtonEvents(btn, () => {
+      handleButtonClick(btn, () => extractShredditPostInfo(post), post);
+    });
+
+    const selectBtn = document.createElement('button');
+    selectBtn.type = 'button';
+    selectBtn.className = 'reddrop-select-btn';
+    selectBtn.setAttribute(SELECT_ATTR, '1');
+    selectBtn.dataset.postId = info.postId;
+    setSelectButtonVisual(selectBtn, Boolean(info.postId && state.selectedPosts.has(info.postId)));
+    shieldButtonEvents(selectBtn, () => {
+      togglePostSelection(info.postId, () => extractShredditPostInfo(post), post);
+    });
+
+    btn._reddropAction = () => handleButtonClick(btn, () => extractShredditPostInfo(post), post);
+    selectBtn._reddropAction = () => togglePostSelection(info.postId, () => extractShredditPostInfo(post), post);
+
+    group.appendChild(btn);
+    group.appendChild(selectBtn);
+    target.container.appendChild(group);
+    post.setAttribute(INJECTED_POST_ATTR, '1');
+    registerButton(info.postId, btn);
+    registerSelectButton(info.postId, selectBtn);
+  }
+
+  function extractOldRedditPostInfo(thing) {
+    if (!thing || thing.classList.contains('promoted')) return null;
+    const dataUrl = Media.decodeHtmlEntities(thing.getAttribute('data-url') || '');
+    const domain = (thing.getAttribute('data-domain') || '').toLowerCase();
+    const isGallery = dataUrl.includes('/gallery/');
+    const isDirect = Media.isDirectImageUrl(dataUrl);
+    const isCrosspost = thing.hasAttribute('data-crosspost-root-fullname');
+    const inlineImgs = thing.querySelectorAll('.expando .md img, .expando img.preview');
+    const mediaUrls = [];
+    for (const img of inlineImgs) {
+      const src = extractBestImgSrc(img);
+      if (src && !Media.isAvatarOrStaticAsset(src) && !mediaUrls.includes(src)) {
+        mediaUrls.push(src);
+      }
+    }
+
+    const isVideo = domain === 'v.redd.it' || Boolean(Media.extractRedditVideoId(dataUrl)) || Media.isDirectVideoUrl(dataUrl);
+    if (!isDirect && !isGallery && !isVideo && mediaUrls.length === 0 && !isCrosspost) return null;
+
+    const titleEl = thing.querySelector('a.title');
+    return {
+      postId: Media.cleanPostId(thing.getAttribute('data-fullname') || ''),
+      postType: isGallery ? 'gallery' : (isVideo ? 'video' : (isDirect ? 'image' : 'self')),
+      contentHref: dataUrl,
+      permalink: thing.getAttribute('data-permalink') || '',
+      title: titleEl ? titleEl.textContent.trim() : '',
+      subreddit: Media.cleanSubredditName(thing.getAttribute('data-subreddit') || ''),
+      isCrosspost,
+      mediaUrls,
+      videoUrls: isVideo ? [dataUrl] : [],
+      imageCount: mediaUrls.length || ((isDirect || isVideo) ? 1 : 0)
+    };
+  }
+
+  function attachToOldRedditPost(thing) {
+    if (!thing || thing.getAttribute(INJECTED_POST_ATTR) === '1') return;
+    const info = extractOldRedditPostInfo(thing);
+    if (!info) return;
+
+    const buttonList = thing.querySelector('ul.flat-list.buttons');
+    if (!buttonList || buttonList.querySelector(`[${BTN_ATTR}]`)) return;
+
+    const li = document.createElement('li');
+    li.className = 'reddrop-old-item';
+
+    const btn = document.createElement('a');
+    btn.href = '#';
+    btn.setAttribute('role', 'button');
+    btn.className = 'reddrop-old-btn';
+    btn.setAttribute(BTN_ATTR, '1');
+    btn.dataset.postId = info.postId;
+    if (info.postType === 'video') btn.dataset.mediaKind = 'video';
+
+    const initialMode = info.postId && state.savedPostIds.has(info.postId) ? 'saved' : 'idle';
+    setButtonVisual(btn, initialMode);
+    shieldButtonEvents(btn, () => {
+      handleButtonClick(btn, () => extractOldRedditPostInfo(thing), thing);
+    });
+
+    li.appendChild(btn);
+    buttonList.appendChild(li);
+
+    const selectLi = document.createElement('li');
+    selectLi.className = 'reddrop-old-item';
+    const selectBtn = document.createElement('a');
+    selectBtn.href = '#';
+    selectBtn.setAttribute('role', 'button');
+    selectBtn.className = 'reddrop-old-select';
+    selectBtn.setAttribute(SELECT_ATTR, '1');
+    selectBtn.dataset.postId = info.postId;
+    setSelectButtonVisual(selectBtn, Boolean(info.postId && state.selectedPosts.has(info.postId)));
+    shieldButtonEvents(selectBtn, () => {
+      togglePostSelection(info.postId, () => extractOldRedditPostInfo(thing), thing);
+    });
+
+    btn._reddropAction = () => handleButtonClick(btn, () => extractOldRedditPostInfo(thing), thing);
+    selectBtn._reddropAction = () => togglePostSelection(info.postId, () => extractOldRedditPostInfo(thing), thing);
+
+    selectLi.appendChild(selectBtn);
+    buttonList.appendChild(selectLi);
+
+    thing.setAttribute(INJECTED_POST_ATTR, '1');
+    registerButton(info.postId, btn);
+    registerSelectButton(info.postId, selectBtn);
+  }
+
+  async function processPostsInBatches(allowFallback = false) {
+    if (state.scanning) {
+      state.pendingScan = true;
+      return;
+    }
+    state.scanning = true;
+
+    try {
+      do {
+        state.pendingScan = false;
+        const selector = state.isOldReddit
+          ? `div.thing.link:not([${INJECTED_POST_ATTR}="1"])`
+          : 'shreddit-post';
+        const posts = Array.from(document.querySelectorAll(selector));
+
+        for (let i = 0; i < posts.length; i += BATCH_SIZE) {
+          const batch = posts.slice(i, i + BATCH_SIZE);
+          await new Promise((resolve) => {
+            requestAnimationFrame(() => {
+              for (const post of batch) {
+                try {
+                  if (state.isOldReddit) {
+                    attachToOldRedditPost(post);
+                  } else {
+                    attachToShredditPost(post, allowFallback);
+                  }
+                } catch {
+                  // Never let a single unusual DOM node stop scanning remaining posts.
+                }
+              }
+              resolve();
+            });
+          });
+          if (globalThis.scheduler?.yield) {
+            await globalThis.scheduler.yield();
+          }
+        }
+      } while (state.pendingScan);
