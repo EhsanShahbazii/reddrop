@@ -1184,3 +1184,135 @@
           }
         }
       } while (state.pendingScan);
+    } finally {
+      state.scanning = false;
+    }
+  }
+
+  function scheduleScan(allowFallback = false) {
+    if (state.scanScheduled) return;
+    state.scanScheduled = true;
+    requestAnimationFrame(() => {
+      state.scanScheduled = false;
+      processPostsInBatches(allowFallback);
+    });
+  }
+
+  function refreshAllButtons() {
+    for (const [postId, btnSet] of state.buttonsByPostId.entries()) {
+      for (const btn of btnSet) {
+        if (!btn.isConnected) {
+          btnSet.delete(btn);
+          continue;
+        }
+        const current = btn.dataset.state || 'idle';
+        if (current === 'loading' || current === 'done') continue;
+        const nextMode = postId && state.savedPostIds.has(postId) ? 'saved' : 'idle';
+        setButtonVisual(btn, nextMode);
+      }
+    }
+    for (const [postId, selectSet] of state.selectButtonsByPostId.entries()) {
+      for (const btn of selectSet) {
+        if (!btn.isConnected) {
+          selectSet.delete(btn);
+          continue;
+        }
+        setSelectButtonVisual(btn, Boolean(postId && state.selectedPosts.has(postId)));
+      }
+    }
+    if (state.selectedPosts.size > 0 || state.batchDownloading) {
+      updateBatchBar();
+    }
+  }
+
+  async function loadInitialState() {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: 'REDDROP_GET_STATE' });
+      if (response && response.ok) {
+        state.settings = { ...state.settings, ...response.settings };
+        state.savedPostIds = new Set(Array.isArray(response.savedPostIds) ? response.savedPostIds : []);
+      }
+    } catch {
+      // Proceed with safe defaults if the service worker is waking up.
+    }
+  }
+
+  function setupListeners() {
+    const captureGuardTypes = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'auxclick'];
+    for (const type of captureGuardTypes) {
+      window.addEventListener(type, (e) => {
+        if (findReddropControlInEvent(e)) {
+          e.stopPropagation();
+          if (typeof e.stopImmediatePropagation === 'function') {
+            e.stopImmediatePropagation();
+          }
+        }
+      }, true);
+    }
+    window.addEventListener('click', (e) => {
+      const hit = findReddropControlInEvent(e);
+      if (!hit) return;
+      blockEvent(e);
+      if (typeof hit.el._reddropAction === 'function') {
+        hit.el._reddropAction();
+      }
+    }, true);
+
+    chrome.runtime.onMessage.addListener((message) => {
+      if (!message || message.type !== 'REDDROP_PROGRESS') return;
+      const btnSet = state.buttonsByPostId.get(message.postId);
+      if (!btnSet) return;
+      for (const btn of btnSet) {
+        if (btn.isConnected) {
+          setButtonVisual(btn, 'loading', { current: message.current, total: message.total });
+        }
+      }
+    });
+
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local') return;
+      let shouldRefresh = false;
+
+      for (const key of ['organizeBySubreddit', 'showButtonLabel', 'saveFullGallery']) {
+        if (changes[key]) {
+          state.settings[key] = changes[key].newValue;
+          shouldRefresh = true;
+        }
+      }
+      if (changes.savedPostIds) {
+        state.savedPostIds = new Set(Array.isArray(changes.savedPostIds.newValue) ? changes.savedPostIds.newValue : []);
+        shouldRefresh = true;
+      }
+
+      if (shouldRefresh) refreshAllButtons();
+    });
+
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (mutation.addedNodes.length > 0) {
+          scheduleScan();
+          break;
+        }
+      }
+    });
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    const htmlObserver = new MutationObserver(() => {
+      refreshAllButtons();
+    });
+    htmlObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
+    setTimeout(() => scheduleScan(false), 900);
+    setTimeout(() => scheduleScan(true), 2400);
+  }
+
+  async function boot() {
+    await loadInitialState();
+    setupListeners();
+    scheduleScan();
+  }
+
+  boot();
+})();
