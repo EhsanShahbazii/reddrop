@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <title>Reddrop — Reddit Media Saver</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="card">
+    <header class="hero">
+      <div class="hero-top">
+        <div class="brand">
+          <img class="brand-icon" src="../../icons/icon-48.png" width="36" height="36" alt="">
+          <div>
+            <h1 class="brand-name">Reddrop</h1>
+            <p class="tagline">Original-quality Reddit media saver</p>
+          </div>
+        </div>
+        <span class="version-pill">v1.0.0</span>
+      </div>
+
+      <div class="stat-strip">
+        <span class="stat-label">Total downloads</span>
+        <span class="stat-value">
+          <strong id="savedCount">0</strong>
+          <span id="savedUnit">files</span>
+        </span>
+      </div>
+    </header>
+
+    <section class="settings" aria-label="Preferences">
+      <label class="setting-row" for="optShowLabel">
+        <span class="setting-copy">
+          <span class="setting-title">Show “Save” label</span>
+          <span class="setting-desc">Disable for compact icon-only buttons</span>
+        </span>
+        <input id="optShowLabel" class="switch-input" type="checkbox" switch checked>
+      </label>
+
+      <label class="setting-row" for="optFullGallery">
+        <span class="setting-copy">
+          <span class="setting-title">Save full galleries</span>
+          <span class="setting-desc">Download every item in multi-media posts</span>
+        </span>
+        <input id="optFullGallery" class="switch-input" type="checkbox" switch checked>
+      </label>
+
+      <label class="setting-row" for="optOrganize">
+        <span class="setting-copy">
+          <span class="setting-title">Sort by subreddit</span>
+          <span class="setting-desc">Group saved files into subreddit folders</span>
+        </span>
+        <input id="optOrganize" class="switch-input" type="checkbox" switch>
+      </label>
+    </section>
+
+    <button id="openFolderBtn" class="primary-btn" type="button">
+      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+      </svg>
+      <span>Open Downloads Folder</span>
+    </button>
+
+    <footer class="footer">
+      <span class="folder-hint">Downloads / Reddrop</span>
+      <span class="meta-note">Local-only · Zero tracking</span>
+    </footer>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
