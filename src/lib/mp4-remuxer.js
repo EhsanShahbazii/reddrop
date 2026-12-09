@@ -278,3 +278,143 @@
         for (let j = 0; j < count && cIdx < sampleCount; j += 1) {
           ctsOffsets[cIdx] = offset;
           cIdx += 1;
+        }
+      }
+    }
+
+    let syncSet = null;
+    if (stss) {
+      syncSet = new Set();
+      const stssCount = readU32(view, stss.dataStart + 4);
+      let sPos = stss.dataStart + 8;
+      for (let i = 0; i < stssCount; i += 1) {
+        syncSet.add(readU32(view, sPos) - 1);
+        sPos += 4;
+      }
+    }
+
+    const chunkOffsets = [];
+    if (stco) {
+      const count = readU32(view, stco.dataStart + 4);
+      let pos = stco.dataStart + 8;
+      for (let i = 0; i < count; i += 1) {
+        chunkOffsets.push(readU32(view, pos));
+        pos += 4;
+      }
+    } else if (co64) {
+      const count = readU32(view, co64.dataStart + 4);
+      let pos = co64.dataStart + 8;
+      for (let i = 0; i < count; i += 1) {
+        chunkOffsets.push(readU64(view, pos));
+        pos += 8;
+      }
+    }
+
+    const stscEntries = [];
+    const stscCount = readU32(view, stsc.dataStart + 4);
+    let scPos = stsc.dataStart + 8;
+    for (let i = 0; i < stscCount; i += 1) {
+      stscEntries.push({
+        firstChunk: readU32(view, scPos),
+        samplesPerChunk: readU32(view, scPos + 4)
+      });
+      scPos += 12;
+    }
+
+    const samples = [];
+    let sampleIdx = 0;
+    let entryIdx = 0;
+
+    for (let chunkIdx = 0; chunkIdx < chunkOffsets.length && sampleIdx < sampleCount; chunkIdx += 1) {
+      const chunkNum = chunkIdx + 1;
+      while (entryIdx + 1 < stscEntries.length && stscEntries[entryIdx + 1].firstChunk <= chunkNum) {
+        entryIdx += 1;
+      }
+      const spc = stscEntries[entryIdx].samplesPerChunk;
+      let cursor = chunkOffsets[chunkIdx];
+      for (let j = 0; j < spc && sampleIdx < sampleCount; j += 1) {
+        const size = sizes[sampleIdx];
+        if (cursor + size > bytes.byteLength) {
+          throw new Error('Progressive MP4 sample out of bounds');
+        }
+        samples.push({
+          data: bytes.subarray(cursor, cursor + size),
+          duration: durations[sampleIdx],
+          ctsOffset: ctsOffsets[sampleIdx],
+          isSync: syncSet ? syncSet.has(sampleIdx) : true
+        });
+        cursor += size;
+        sampleIdx += 1;
+      }
+    }
+
+    return { samples, firstDecodeTime: 0 };
+  }
+
+  function extractTrackFromMp4(buffer, expectedKind) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const topBoxes = parseBoxes(bytes, view, 0, bytes.byteLength);
+    const moov = topBoxes.find((b) => b.type === 'moov');
+    if (!moov) {
+      throw new Error('Invalid MP4: missing moov box');
+    }
+
+    const trexDefaults = parseTrexDefaults(view, moov, bytes);
+    const traks = findChildren(bytes, view, moov, 'trak');
+    const hasMoof = topBoxes.some((b) => b.type === 'moof');
+
+    for (const trak of traks) {
+      const tkhdBox = findChild(bytes, view, trak, 'tkhd');
+      const mdia = findChild(bytes, view, trak, 'mdia');
+      if (!tkhdBox || !mdia) continue;
+
+      const hdlrBox = findChild(bytes, view, mdia, 'hdlr');
+      const mdhdBox = findChild(bytes, view, mdia, 'mdhd');
+      const minf = findChild(bytes, view, mdia, 'minf');
+      if (!hdlrBox || !mdhdBox || !minf) continue;
+
+      const handler = parseHdlr(bytes, hdlrBox);
+      if (expectedKind && handler !== expectedKind) continue;
+
+      const stbl = findChild(bytes, view, minf, 'stbl');
+      if (!stbl) continue;
+      const stsdBox = findChild(bytes, view, stbl, 'stsd');
+      if (!stsdBox) continue;
+
+      const tkhd = parseTkhd(view, tkhdBox);
+      const mdhd = parseMdhd(view, mdhdBox);
+      const rawStsd = bytes.subarray(stsdBox.start, stsdBox.end).slice();
+
+      const extracted = hasMoof
+        ? extractFragmentedSamples(bytes, view, topBoxes, tkhd.trackId, trexDefaults.get(tkhd.trackId))
+        : extractProgressiveSamples(bytes, view, stbl);
+
+      if (!extracted.samples || extracted.samples.length === 0) continue;
+
+      const totalDuration = extracted.samples.reduce((acc, s) => acc + s.duration, 0);
+      return {
+        handler,
+        tkhd,
+        mdhd,
+        stsd: rawStsd,
+        samples: extracted.samples,
+        totalDuration,
+        firstDecodeTime: extracted.firstDecodeTime
+      };
+    }
+
+    throw new Error(`Track "${expectedKind || 'any'}" not found in MP4`);
+  }
+
+  function concatBytes(parts) {
+    let total = 0;
+    for (const p of parts) total += p.byteLength;
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const p of parts) {
+      out.set(p, offset);
+      offset += p.byteLength;
+    }
+    return out;
+  }
