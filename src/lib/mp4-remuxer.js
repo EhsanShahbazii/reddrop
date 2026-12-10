@@ -418,3 +418,143 @@
     }
     return out;
   }
+
+  function makeBox(type, ...payloads) {
+    let payloadLen = 0;
+    for (const p of payloads) payloadLen += p.byteLength;
+    const out = new Uint8Array(8 + payloadLen);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, out.byteLength, false);
+    out.set(textEncoder.encode(type), 4);
+    let offset = 8;
+    for (const p of payloads) {
+      out.set(p, offset);
+      offset += p.byteLength;
+    }
+    return out;
+  }
+
+  function makeFullBox(type, version, flags, ...payloads) {
+    const header = new Uint8Array(4);
+    header[0] = version & 0xff;
+    header[1] = (flags >>> 16) & 0xff;
+    header[2] = (flags >>> 8) & 0xff;
+    header[3] = flags & 0xff;
+    return makeBox(type, header, ...payloads);
+  }
+
+  function u32Bytes(...values) {
+    const out = new Uint8Array(values.length * 4);
+    const view = new DataView(out.buffer);
+    for (let i = 0; i < values.length; i += 1) {
+      view.setUint32(i * 4, values[i] >>> 0, false);
+    }
+    return out;
+  }
+
+  function makeFtyp() {
+    return makeBox('ftyp', textEncoder.encode('isom'), u32Bytes(512), textEncoder.encode('isomiso2avc1mp41'));
+  }
+
+  function makeMvhd(movieTimescale, movieDurationMs, nextTrackId) {
+    const body = new Uint8Array(96);
+    const view = new DataView(body.buffer);
+    view.setUint32(8, movieTimescale, false);
+    view.setUint32(12, Math.round(movieDurationMs), false);
+    view.setUint32(16, 0x00010000, false);
+    view.setUint16(20, 0x0100, false);
+    view.setUint32(32, 0x00010000, false);
+    view.setUint32(48, 0x00010000, false);
+    view.setUint32(64, 0x40000000, false);
+    view.setUint32(92, nextTrackId, false);
+    return makeFullBox('mvhd', 0, 0, body);
+  }
+
+  function makeTkhd(trackId, movieDurationMs, tkhdMeta, isVideo) {
+    const body = new Uint8Array(80);
+    const view = new DataView(body.buffer);
+    view.setUint32(8, trackId, false);
+    view.setUint32(16, Math.round(movieDurationMs), false);
+    view.setInt16(28, tkhdMeta.layer || 0, false);
+    view.setInt16(30, tkhdMeta.alternateGroup || 0, false);
+    view.setInt16(32, isVideo ? 0 : (tkhdMeta.volume || 0x0100), false);
+    body.set(tkhdMeta.matrix, 36);
+    view.setUint32(72, isVideo ? tkhdMeta.width : 0, false);
+    view.setUint32(76, isVideo ? tkhdMeta.height : 0, false);
+    return makeFullBox('tkhd', 0, 3, body);
+  }
+
+  function makeMdhd(timescale, duration, language) {
+    const body = new Uint8Array(20);
+    const view = new DataView(body.buffer);
+    view.setUint32(8, timescale, false);
+    view.setUint32(12, Math.round(duration), false);
+    view.setUint16(16, language || 0x55c4, false);
+    return makeFullBox('mdhd', 0, 0, body);
+  }
+
+  function makeHdlr(handlerType, name) {
+    const nameBytes = textEncoder.encode(`${name}\0`);
+    const body = new Uint8Array(20 + nameBytes.byteLength);
+    body.set(textEncoder.encode(handlerType), 4);
+    body.set(nameBytes, 20);
+    return makeFullBox('hdlr', 0, 0, body);
+  }
+
+  function makeVmhd() {
+    return makeFullBox('vmhd', 0, 1, new Uint8Array(8));
+  }
+
+  function makeSmhd() {
+    return makeFullBox('smhd', 0, 0, new Uint8Array(4));
+  }
+
+  function makeDinf() {
+    const urlBox = makeFullBox('url ', 0, 1);
+    const dref = makeFullBox('dref', 0, 0, u32Bytes(1), urlBox);
+    return makeBox('dinf', dref);
+  }
+
+  function makeStts(samples) {
+    const runs = [];
+    for (const s of samples) {
+      const dur = s.duration >>> 0;
+      if (runs.length > 0 && runs[runs.length - 1].delta === dur) {
+        runs[runs.length - 1].count += 1;
+      } else {
+        runs.push({ count: 1, delta: dur });
+      }
+    }
+    const entries = new Uint8Array(runs.length * 8);
+    const view = new DataView(entries.buffer);
+    for (let i = 0; i < runs.length; i += 1) {
+      view.setUint32(i * 8, runs[i].count, false);
+      view.setUint32(i * 8 + 4, runs[i].delta, false);
+    }
+    return makeFullBox('stts', 0, 0, u32Bytes(runs.length), entries);
+  }
+
+  function makeCtts(samples) {
+    let hasNonZero = false;
+    let hasNegative = false;
+    for (const s of samples) {
+      if (s.ctsOffset !== 0) hasNonZero = true;
+      if (s.ctsOffset < 0) hasNegative = true;
+    }
+    if (!hasNonZero) return null;
+
+    const runs = [];
+    for (const s of samples) {
+      const val = s.ctsOffset | 0;
+      if (runs.length > 0 && runs[runs.length - 1].offset === val) {
+        runs[runs.length - 1].count += 1;
+      } else {
+        runs.push({ count: 1, offset: val });
+      }
+    }
+    const version = hasNegative ? 1 : 0;
+    const entries = new Uint8Array(runs.length * 8);
+    const view = new DataView(entries.buffer);
+    for (let i = 0; i < runs.length; i += 1) {
+      view.setUint32(i * 8, runs[i].count, false);
+      if (version === 1) {
