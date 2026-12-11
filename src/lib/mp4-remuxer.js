@@ -558,3 +558,127 @@
     for (let i = 0; i < runs.length; i += 1) {
       view.setUint32(i * 8, runs[i].count, false);
       if (version === 1) {
+        view.setInt32(i * 8 + 4, runs[i].offset, false);
+      } else {
+        view.setUint32(i * 8 + 4, runs[i].offset >>> 0, false);
+      }
+    }
+    return makeFullBox('ctts', version, 0, u32Bytes(runs.length), entries);
+  }
+
+  function makeStss(samples) {
+    const syncIndices = [];
+    for (let i = 0; i < samples.length; i += 1) {
+      if (samples[i].isSync) syncIndices.push(i + 1);
+    }
+    if (syncIndices.length === 0 || syncIndices.length === samples.length) {
+      return null;
+    }
+    const body = new Uint8Array(4 + syncIndices.length * 4);
+    const view = new DataView(body.buffer);
+    view.setUint32(0, syncIndices.length, false);
+    for (let i = 0; i < syncIndices.length; i += 1) {
+      view.setUint32(4 + i * 4, syncIndices[i], false);
+    }
+    return makeFullBox('stss', 0, 0, body);
+  }
+
+  function makeStsc(chunks) {
+    const runs = [];
+    for (let i = 0; i < chunks.length; i += 1) {
+      const spc = chunks[i].sampleCount;
+      if (runs.length === 0 || runs[runs.length - 1].spc !== spc) {
+        runs.push({ firstChunk: i + 1, spc, descIdx: 1 });
+      }
+    }
+    const entries = new Uint8Array(runs.length * 12);
+    const view = new DataView(entries.buffer);
+    for (let i = 0; i < runs.length; i += 1) {
+      view.setUint32(i * 12, runs[i].firstChunk, false);
+      view.setUint32(i * 12 + 4, runs[i].spc, false);
+      view.setUint32(i * 12 + 8, runs[i].descIdx, false);
+    }
+    return makeFullBox('stsc', 0, 0, u32Bytes(runs.length), entries);
+  }
+
+  function makeStsz(samples) {
+    const body = new Uint8Array(8 + samples.length * 4);
+    const view = new DataView(body.buffer);
+    view.setUint32(0, 0, false);
+    view.setUint32(4, samples.length, false);
+    for (let i = 0; i < samples.length; i += 1) {
+      view.setUint32(8 + i * 4, samples[i].data.byteLength >>> 0, false);
+    }
+    return makeFullBox('stsz', 0, 0, body);
+  }
+
+  function makeChunkOffsetsBox(offsets, useCo64) {
+    if (useCo64) {
+      const body = new Uint8Array(4 + offsets.length * 8);
+      const view = new DataView(body.buffer);
+      view.setUint32(0, offsets.length, false);
+      for (let i = 0; i < offsets.length; i += 1) {
+        const off = offsets[i];
+        view.setUint32(4 + i * 8, Math.floor(off / 0x100000000), false);
+        view.setUint32(8 + i * 8, off >>> 0, false);
+      }
+      return makeFullBox('co64', 0, 0, body);
+    }
+    const body = new Uint8Array(4 + offsets.length * 4);
+    const view = new DataView(body.buffer);
+    view.setUint32(0, offsets.length, false);
+    for (let i = 0; i < offsets.length; i += 1) {
+      view.setUint32(4 + i * 4, offsets[i] >>> 0, false);
+    }
+    return makeFullBox('stco', 0, 0, body);
+  }
+
+  function buildInterleavedChunks(videoTrack, audioTrack) {
+    const vSamples = videoTrack.samples;
+    const aSamples = audioTrack ? audioTrack.samples : [];
+    const vChunks = [];
+    const aChunks = [];
+    const mdatParts = [];
+    let mdatOffset = 0;
+
+    let vi = 0;
+    let ai = 0;
+    const vScale = videoTrack.mdhd.timescale;
+    const aScale = audioTrack ? audioTrack.mdhd.timescale : 1;
+    let vDts = 0;
+    let aDts = 0;
+    const CHUNK_SEC = 0.5;
+
+    while (vi < vSamples.length || ai < aSamples.length) {
+      const vTime = vi < vSamples.length ? vDts / vScale : Infinity;
+      const aTime = ai < aSamples.length ? aDts / aScale : Infinity;
+
+      if (vTime <= aTime) {
+        const startOff = mdatOffset;
+        const targetTime = vTime + CHUNK_SEC;
+        let count = 0;
+        while (vi < vSamples.length && (count === 0 || (vDts / vScale) < targetTime)) {
+          const s = vSamples[vi];
+          mdatParts.push(s.data);
+          mdatOffset += s.data.byteLength;
+          vDts += s.duration;
+          vi += 1;
+          count += 1;
+        }
+        vChunks.push({ relativeOffset: startOff, sampleCount: count });
+      } else {
+        const startOff = mdatOffset;
+        const targetTime = aTime + CHUNK_SEC;
+        let count = 0;
+        while (ai < aSamples.length && (count === 0 || (aDts / aScale) < targetTime)) {
+          const s = aSamples[ai];
+          mdatParts.push(s.data);
+          mdatOffset += s.data.byteLength;
+          aDts += s.duration;
+          ai += 1;
+          count += 1;
+        }
+        aChunks.push({ relativeOffset: startOff, sampleCount: count });
+      }
+    }
+
