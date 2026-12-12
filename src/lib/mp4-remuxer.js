@@ -682,3 +682,97 @@
       }
     }
 
+    return { vChunks, aChunks, mdatParts, mdatDataSize: mdatOffset };
+  }
+
+  function buildTrakBox(track, trackId, movieDurationMs, chunks, chunkOffsetBase, useCo64, isVideo) {
+    const tkhd = makeTkhd(trackId, movieDurationMs, track.tkhd, isVideo);
+    const mdhd = makeMdhd(track.mdhd.timescale, track.totalDuration, track.mdhd.language);
+    const hdlr = makeHdlr(isVideo ? 'vide' : 'soun', isVideo ? 'VideoHandler' : 'SoundHandler');
+    const mediaHeader = isVideo ? makeVmhd() : makeSmhd();
+    const dinf = makeDinf();
+
+    const stblParts = [track.stsd, makeStts(track.samples)];
+    if (isVideo) {
+      const stss = makeStss(track.samples);
+      if (stss) stblParts.push(stss);
+      const ctts = makeCtts(track.samples);
+      if (ctts) stblParts.push(ctts);
+    }
+    stblParts.push(
+      makeStsc(chunks),
+      makeStsz(track.samples),
+      makeChunkOffsetsBox(chunks.map((c) => c.relativeOffset + chunkOffsetBase), useCo64)
+    );
+
+    const stbl = makeBox('stbl', ...stblParts);
+    const minf = makeBox('minf', mediaHeader, dinf, stbl);
+    const mdia = makeBox('mdia', mdhd, hdlr, minf);
+    return makeBox('trak', tkhd, mdia);
+  }
+
+  function remuxVideoAndAudio(videoBuffer, audioBuffer = null) {
+    const videoTrack = extractTrackFromMp4(videoBuffer, 'vide');
+    const audioTrack = audioBuffer ? extractTrackFromMp4(audioBuffer, 'soun') : null;
+
+    const movieTimescale = 1000;
+    const videoMovieMs = (videoTrack.totalDuration / videoTrack.mdhd.timescale) * movieTimescale;
+    const audioMovieMs = audioTrack
+      ? (audioTrack.totalDuration / audioTrack.mdhd.timescale) * movieTimescale
+      : 0;
+    const movieDurationMs = Math.max(videoMovieMs, audioMovieMs);
+
+    const { vChunks, aChunks, mdatParts, mdatDataSize } = buildInterleavedChunks(videoTrack, audioTrack);
+    const ftyp = makeFtyp();
+
+    const buildMoov = (offsetBase, useCo64) => {
+      const mvhd = makeMvhd(movieTimescale, movieDurationMs, audioTrack ? 3 : 2);
+      const tracks = [buildTrakBox(videoTrack, 1, videoMovieMs, vChunks, offsetBase, useCo64, true)];
+      if (audioTrack) {
+        tracks.push(buildTrakBox(audioTrack, 2, audioMovieMs, aChunks, offsetBase, useCo64, false));
+      }
+      return makeBox('moov', mvhd, ...tracks);
+    };
+
+    let useCo64 = false;
+    let moovMeasure = buildMoov(0, false);
+    const mdatHeaderSize = mdatDataSize + 8 > 0xffffffff ? 16 : 8;
+    let mdatDataOffset = ftyp.byteLength + moovMeasure.byteLength + mdatHeaderSize;
+
+    if (mdatDataOffset + mdatDataSize > 0xffffffff) {
+      useCo64 = true;
+      moovMeasure = buildMoov(0, true);
+      mdatDataOffset = ftyp.byteLength + moovMeasure.byteLength + mdatHeaderSize;
+    }
+
+    const moov = buildMoov(mdatDataOffset, useCo64);
+
+    let mdatHeader;
+    if (mdatHeaderSize === 16) {
+      mdatHeader = new Uint8Array(16);
+      const view = new DataView(mdatHeader.buffer);
+      view.setUint32(0, 1, false);
+      mdatHeader.set(textEncoder.encode('mdat'), 4);
+      const largeSize = mdatDataSize + 16;
+      view.setUint32(8, Math.floor(largeSize / 0x100000000), false);
+      view.setUint32(12, largeSize >>> 0, false);
+    } else {
+      mdatHeader = new Uint8Array(8);
+      const view = new DataView(mdatHeader.buffer);
+      view.setUint32(0, mdatDataSize + 8, false);
+      mdatHeader.set(textEncoder.encode('mdat'), 4);
+    }
+
+    return concatBytes([ftyp, moov, mdatHeader, ...mdatParts]);
+  }
+
+  const api = {
+    extractTrackFromMp4,
+    remuxVideoAndAudio
+  };
+
+  globalScope.ReddropMp4 = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : self);
