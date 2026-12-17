@@ -1,9 +1,37 @@
 {
   "name": "reddrop",
-  "version": "0.1.0",
-  "description": "Zero-dependency Chrome extension for saving Reddit media.",
+  "version": "1.0.0",
+  "description": "Zero-dependency Chrome extension (Manifest V3) for saving original-quality Reddit images, full galleries, and videos with audio.",
   "license": "MIT",
+  "author": "Ehsan Shahbazi",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/EhsanShahbazii/reddrop.git"
+  },
+  "homepage": "https://github.com/EhsanShahbazii/reddrop#readme",
+  "bugs": {
+    "url": "https://github.com/EhsanShahbazii/reddrop/issues"
+  },
+  "keywords": [
+    "chrome-extension",
+    "manifest-v3",
+    "reddit",
+    "image-downloader",
+    "video-downloader",
+    "gallery-downloader",
+    "mp4-remuxer",
+    "dash",
+    "media-saver",
+    "zero-dependency"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "validate": "node scripts/validate.mjs",
+    "icons": "python3 scripts/generate-icons.py",
+    "build": "node scripts/package.mjs",
+    "check": "npm run validate && npm test"
   }
 }
