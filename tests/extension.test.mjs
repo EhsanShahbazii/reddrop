@@ -1,0 +1,284 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+
+function readPngDimensions(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const sig = buf.subarray(0, 8);
+  assert.deepEqual(sig, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+test('manifest.json is valid Manifest V3 with minimal permissions and real PNG icons', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+
+  assert.equal(manifest.manifest_version, 3);
+  assert.deepEqual(manifest.permissions.sort(), ['downloads', 'offscreen', 'storage']);
+  assert.equal(manifest.host_permissions.includes('https://v.redd.it/*'), true);
+  assert.equal(manifest.host_permissions.includes('<all_urls>'), false);
+
+  for (const [sizeStr, relPath] of Object.entries(manifest.icons)) {
+    const abs = path.join(ROOT, relPath);
+    assert.ok(fs.existsSync(abs), `Missing icon file ${relPath}`);
+    const { width, height } = readPngDimensions(abs);
+    assert.equal(width, Number(sizeStr));
+    assert.equal(height, Number(sizeStr));
+  }
+
+  assert.ok(fs.existsSync(path.join(ROOT, manifest.action.default_popup)));
+  assert.ok(fs.existsSync(path.join(ROOT, manifest.background.service_worker)));
+  for (const cs of manifest.content_scripts) {
+    for (const file of [...cs.js, ...(cs.css || [])]) {
+      assert.ok(fs.existsSync(path.join(ROOT, file)), `Missing content asset ${file}`);
+    }
+  }
+});
+
+test('HTML and JS files obey MV3 CSP (no inline scripts/handlers, no .then() chains)', () => {
+  for (const rel of ['src/popup/popup.html', 'src/offscreen/offscreen.html']) {
+    const html = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
+    assert.equal(/\son[a-z]+\s*=/i.test(html), false);
+  }
+
+  const jsFiles = [
+    'src/lib/media-resolver.js',
+    'src/lib/mp4-remuxer.js',
+    'src/offscreen/offscreen.js',
+    'src/background/service-worker.js',
+    'src/content/content.js',
+    'src/popup/popup.js'
+  ];
+  for (const rel of jsFiles) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.equal(/\.then\s*\(/.test(src), false, `${rel} should use async/await`);
+    assert.equal(/\beval\s*\(/.test(src), false);
+    assert.equal(/new\s+Function\s*\(/.test(src), false);
+  }
+});
+
+test('service worker probes candidates, handles 405 Range fallback, detects MIME ext, and persists state', async () => {
+  const store = {
+    organizeBySubreddit: false,
+    showButtonLabel: true,
+    saveFullGallery: true,
+    savedCount: 0,
+    savedPostIds: []
+  };
+  const downloads = [];
+  const progressEvents = [];
+  let messageListener = null;
+
+  const mockChrome = {
+    runtime: {
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(fn) { messageListener = fn; } }
+    },
+    storage: {
+      local: {
+        async get(defaults) { return { ...defaults, ...store }; },
+        async set(obj) { Object.assign(store, obj); }
+      }
+    },
+    downloads: {
+      async download(opts) { downloads.push(opts); return downloads.length; },
+      showDefaultFolder() { downloads.push({ openedFolder: true }); }
+    },
+    tabs: {
+      async sendMessage(tabId, msg) { progressEvents.push({ tabId, msg }); }
+    }
+  };
+
+  const mockFetch = async (url, init = {}) => {
+    if (url === 'https://i.redd.it/missing.png') {
+      return { ok: false, status: 404, headers: new Headers() };
+    }
+    if (url.startsWith('https://preview.redd.it/missing.png')) {
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'image/webp' }) };
+    }
+    if (url === 'https://i.redd.it/rangeok.jpg') {
+      if (init.method === 'HEAD') return { ok: false, status: 405, headers: new Headers() };
+      if (init.method === 'GET' && init.headers?.Range === 'bytes=0-0') {
+        return { ok: true, status: 206, headers: new Headers({ 'content-type': 'image/png' }) };
+      }
+    }
+    return { ok: false, status: 404, headers: new Headers() };
+  };
+
+  const sandbox = {
+    console, URL, Headers, AbortController, setTimeout, clearTimeout,
+    chrome: mockChrome, fetch: mockFetch, globalThis: null, self: null,
+    importScripts(scriptPath) {
+      const abs = path.join(ROOT, scriptPath.replace(/^\//, ''));
+      vm.runInContext(fs.readFileSync(abs, 'utf8'), context, { filename: abs });
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8'), context);
+
+  const response = await new Promise((resolve) => {
+    const keepOpen = messageListener(
+      {
+        type: 'REDDROP_SAVE_POST',
+        post: { id: 'p42', title: 'Alpine Ridge', subreddit: 'earthporn' },
+        images: [
+          {
+            candidates: [
+              'https://i.redd.it/missing.png',
+              'https://preview.redd.it/missing.png?width=1600&s=ok'
+            ],
+            extHint: 'png'
+          },
+          {
+            candidates: ['https://i.redd.it/rangeok.jpg'],
+            extHint: 'jpg'
+          }
+        ]
+      },
+      { tab: { id: 7 } },
+      resolve
+    );
+    assert.equal(keepOpen, true);
+  });
+
+  assert.equal(response.ok, true);
+  assert.equal(response.saved, 2);
+  assert.equal(downloads[0].url, 'https://preview.redd.it/missing.png?width=1600&s=ok');
+  assert.equal(downloads[0].filename, 'Reddrop/earthporn - Alpine Ridge (p42)_01.webp');
+  assert.equal(downloads[1].url, 'https://i.redd.it/rangeok.jpg');
+  assert.equal(downloads[1].filename, 'Reddrop/earthporn - Alpine Ridge (p42)_02.png');
+  assert.equal(progressEvents.length, 2);
+  assert.equal(store.savedCount, 2);
+  assert.deepEqual(store.savedPostIds, ['p42']);
+
+  const folderRes = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_OPEN_FOLDER' }, {}, resolve);
+  });
+  assert.equal(folderRes.ok, true);
+  assert.equal(downloads[2].openedFolder, true);
+});
+
+test('service worker parses DASHPlaylist.mpd and merges video + audio via offscreen document', async () => {
+  const store = {
+    organizeBySubreddit: false,
+    showButtonLabel: true,
+    saveFullGallery: true,
+    savedCount: 0,
+    savedPostIds: []
+  };
+  const downloads = [];
+  const offscreenMessages = [];
+  let createdOffscreen = 0;
+  let onChangedListener = null;
+  let messageListener = null;
+
+  const mockChrome = {
+    runtime: {
+      getURL: (p) => `chrome-extension://test/${p}`,
+      async getContexts() {
+        return createdOffscreen > 0 ? [{ contextType: 'OFFSCREEN_DOCUMENT' }] : [];
+      },
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(fn) { messageListener = fn; } },
+      async sendMessage(msg) {
+        offscreenMessages.push(msg);
+        if (msg.type === 'REDDROP_OFFSCREEN_MUX') {
+          assert.equal(msg.videoCandidates[0], 'https://v.redd.it/clip99/CMAF_1080.mp4');
+          assert.equal(msg.audioCandidates[0], 'https://v.redd.it/clip99/CMAF_AUDIO_128.mp4');
+          return { ok: true, hasAudio: true, blobUrl: 'blob:chrome-extension://test/muxed-1' };
+        }
+        return { ok: true };
+      }
+    },
+    offscreen: {
+      Reason: { BLOBS: 'BLOBS' },
+      async createDocument() { createdOffscreen += 1; }
+    },
+    storage: {
+      local: {
+        async get(defaults) { return { ...defaults, ...store }; },
+        async set(obj) { Object.assign(store, obj); }
+      }
+    },
+    downloads: {
+      onChanged: {
+        addListener(fn) { onChangedListener = fn; },
+        removeListener() {}
+      },
+      async download(opts) {
+        downloads.push(opts);
+        const id = downloads.length;
+        setTimeout(() => onChangedListener?.({ id, state: { current: 'complete' } }), 5);
+        return id;
+      }
+    },
+    tabs: { async sendMessage() {} }
+  };
+
+  const mockFetch = async (url) => {
+    if (url.includes('DASHPlaylist.mpd')) {
+      return {
+        ok: true,
+        async text() {
+          return `<MPD><Period>
+            <AdaptationSet contentType="video" mimeType="video/mp4">
+              <Representation height="1080" bandwidth="4000000" codecs="avc1.640028"><BaseURL>CMAF_1080.mp4</BaseURL></Representation>
+              <Representation height="480" bandwidth="800000" codecs="avc1.4d401e"><BaseURL>CMAF_480.mp4</BaseURL></Representation>
+            </AdaptationSet>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4">
+              <Representation bandwidth="128000" codecs="mp4a.40.2"><BaseURL>CMAF_AUDIO_128.mp4</BaseURL></Representation>
+            </AdaptationSet>
+          </Period></MPD>`;
+        }
+      };
+    }
+    return { ok: false, status: 404, headers: new Headers() };
+  };
+
+  const sandbox = {
+    console, URL, Headers, AbortController, setTimeout, clearTimeout,
+    chrome: mockChrome, fetch: mockFetch, globalThis: null, self: null,
+    importScripts(scriptPath) {
+      const abs = path.join(ROOT, scriptPath.replace(/^\//, ''));
+      vm.runInContext(fs.readFileSync(abs, 'utf8'), context, { filename: abs });
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8'), context);
+
+  const response = await new Promise((resolve) => {
+    messageListener(
+      {
+        type: 'REDDROP_SAVE_POST',
+        post: { id: 'vid99', title: 'Coastal Waves', subreddit: 'nature' },
+        images: [{
+          kind: 'video',
+          dashUrl: 'https://v.redd.it/clip99/DASHPlaylist.mpd',
+          candidates: ['https://v.redd.it/clip99/DASH_480.mp4?source=fallback'],
+          audioCandidates: ['https://v.redd.it/clip99/DASH_AUDIO_128.mp4'],
+          expectAudio: true,
+          extHint: 'mp4'
+        }]
+      },
+      { tab: { id: 3 } },
+      resolve
+    );
+  });
+
+  assert.equal(response.ok, true);
+  assert.equal(response.saved, 1);
+  assert.equal(createdOffscreen, 1);
+  assert.equal(downloads[0].url, 'blob:chrome-extension://test/muxed-1');
+  assert.equal(downloads[0].filename, 'Reddrop/nature - Coastal Waves (vid99).mp4');
+  assert.equal(offscreenMessages.some((m) => m.type === 'REDDROP_OFFSCREEN_REVOKE'), true);
+});
