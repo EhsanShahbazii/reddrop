@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en" class="theme-dark">
+<head>
+  <meta charset="utf-8">
+  <title>Reddrop — UI Preview Fixture</title>
+  <link rel="stylesheet" href="../src/content/content.css">
+  <style>
+    body {
+      margin: 0;
+      padding: 24px 20px 84px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0d1117;
+      color: #f0f6fc;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+    html.theme-light body {
+      background: #f6f8fa;
+      color: #111827;
+    }
+    shreddit-post {
+      display: block;
+      width: 560px;
+      border-radius: 14px;
+      background: #161b22;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      overflow: hidden;
+      padding: 14px 16px 10px;
+    }
+    html.theme-light shreddit-post {
+      background: #ffffff;
+      border-color: rgba(15, 23, 42, 0.12);
+    }
+    .mock-sub { font-size: 12px; color: #8b949e; }
+    .mock-title { font-weight: 700; font-size: 15.5px; margin: 4px 0 10px; }
+    .mock-img {
+      width: 100%;
+      height: 112px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      color: #f9fafb;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .mock-body { font-size: 13px; line-height: 1.45; margin: 4px 0; opacity: 0.82; }
+  </style>
+</head>
+<body>
+  <shreddit-post id="t3_single1" post-type="image" content-href="https://i.redd.it/ridge.png"
+    permalink="/r/earthporn/comments/single1/ridge/" post-title="Sunrise over the Dolomites"
+    subreddit-prefixed-name="r/earthporn">
+    <div class="mock-sub">r/earthporn · Single Image</div>
+    <div class="mock-title">Sunrise over the Dolomites</div>
+    <div class="mock-img" style="background:linear-gradient(135deg,#1f2937,#c2410c);">
+      <img class="media-lightbox-img" src="https://preview.redd.it/ridge.png?width=640&s=abc" alt="" style="display:none">
+      Original image (i.redd.it/ridge.png)
+    </div>
+  </shreddit-post>
+
+  <shreddit-post id="t3_gal1" post-type="gallery" content-href="https://www.reddit.com/gallery/gal1"
+    permalink="/r/photography/comments/gal1/kyoto/" post-title="Autumn walk in Kyoto"
+    subreddit-prefixed-name="r/photography">
+    <div class="mock-sub">r/photography · Gallery (4 items)</div>
+    <div class="mock-title">Autumn walk in Kyoto</div>
+    <gallery-carousel>
+      <ul style="display:none">
+        <li><img src="https://preview.redd.it/g1.jpg?width=640&s=1" alt=""></li>
+        <li><img src="https://preview.redd.it/g2.jpg?width=640&s=2" alt=""></li>
+        <li><img src="https://preview.redd.it/g3.jpg?width=640&s=3" alt=""></li>
+        <li><img src="https://preview.redd.it/g4.jpg?width=640&s=4" alt=""></li>
+      </ul>
+      <div class="mock-img" style="background:linear-gradient(135deg,#312e81,#e03a2e);">Gallery Carousel (4 photos)</div>
+    </gallery-carousel>
+  </shreddit-post>
+
+  <shreddit-post id="t3_vid1" post-type="video" content-href="https://v.redd.it/waves99"
+    permalink="/r/nature/comments/vid1/waves/" post-title="Pacific coastline at dusk"
+    subreddit-prefixed-name="r/nature">
+    <div class="mock-sub">r/nature · Video (H.264 + AAC)</div>
+    <div class="mock-title">Pacific coastline at dusk</div>
+    <shreddit-player src="https://v.redd.it/waves99/HLSPlaylist.m3u8"></shreddit-player>
+    <div class="mock-img" style="height:92px;background:linear-gradient(135deg,#0f172a,#0284c7);">DASH Video + Audio Muxed MP4</div>
+  </shreddit-post>
+
+  <shreddit-post id="t3_text1" post-type="text"
+    permalink="/r/AskReddit/comments/text1/hello/" post-title="What camera lens do you recommend?"
+    subreddit-prefixed-name="r/AskReddit">
+    <div class="mock-sub">r/AskReddit · Text Only</div>
+    <div class="mock-title">What camera lens do you recommend?</div>
+    <div class="mock-body" slot="text-body">No downloadable media — action bar remains completely clean.</div>
+  </shreddit-post>
+
+  <script>
+    if (location.search.includes('light=1')) {
+      document.documentElement.className = 'theme-light';
+    }
+    for (const post of document.querySelectorAll('shreddit-post')) {
+      const root = post.attachShadow({ mode: 'open' });
+      root.innerHTML = `
+        <style>
+          .action-row {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 8px;
+            margin-top: 12px;
+            padding-top: 8px;
+            border-top: 1px solid rgba(148,163,184,0.18);
+          }
+          .pill {
+            height: 32px;
+            padding: 0 12px;
+            border-radius: 999px;
+            border: none;
+            background: rgba(148,163,184,0.14);
+            color: inherit;
+            font: 600 12px/1 inherit;
+          }
+        </style>
+        <slot></slot>
+        <div class="action-row" data-testid="action-row">
+          <button class="pill" type="button">▲ 2.8k ▼</button>
+          <button class="pill" type="button">💬 94</button>
+          <button class="pill" type="button" data-click-id="share">↗ Share</button>
+        </div>
+      `;
+    }
+    window.chrome = {
+      runtime: {
+        onMessage: { addListener() {} },
+        async sendMessage(msg) {
+          if (msg.type === 'REDDROP_GET_STATE') {
+            return {
+              ok: true,
+              settings: { organizeBySubreddit: false, showButtonLabel: true, saveFullGallery: true },
+              savedCount: 42,
+              savedPostIds: []
+            };
+          }
+          return { ok: true, saved: msg.images?.length || 1 };
+        }
+      },
+      storage: { onChanged: { addListener() {} } }
+    };
+  </script>
+  <script src="../src/lib/media-resolver.js"></script>
+  <script src="../src/content/content.js"></script>
+  <script>
+    setTimeout(() => {
+      if (location.search.includes('select=1')) {
+        document.getElementById('t3_single1').shadowRoot.querySelector('[data-reddrop-select]')?.click();
+        document.getElementById('t3_gal1').shadowRoot.querySelector('[data-reddrop-select]')?.click();
+      }
+    }, 300);
+  </script>
+</body>
+</html>
