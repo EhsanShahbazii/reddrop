@@ -495,27 +495,40 @@ async function handleFetchListing(message) {
   let lastRetry = '';
   const jsonRel = `${parsed.pathname}${parsed.search}`;
 
+  const preferHtml = Boolean(message.preferHtml);
+
   // Tier 1: Execute fetch in the Reddit tab's MAIN world (genuine Origin, Sec-Fetch-Site: same-origin, session cookies).
   for (const tab of tabs) {
     if (typeof tab.id !== 'number') continue;
-    const mainJson = await executeMainWorldFetch(tab.id, jsonRel, 'json');
-    if (mainJson && mainJson.ok) {
-      return { ...mainJson, source: 'main-json', hasRedditTab: true };
-    }
-    if (mainJson && mainJson.status > 0) {
-      lastStatus = mainJson.status;
-      lastRetry = mainJson.retryAfter || '';
-      if (mainJson.status === 429 || mainJson.status === 404) {
+
+    if (!preferHtml) {
+      const mainJson = await executeMainWorldFetch(tab.id, jsonRel, 'json');
+      if (mainJson && mainJson.ok) {
         return { ...mainJson, source: 'main-json', hasRedditTab: true };
+      }
+      if (mainJson && mainJson.status > 0) {
+        lastStatus = mainJson.status;
+        lastRetry = mainJson.retryAfter || '';
+        if (mainJson.status === 429 || mainJson.status === 404) {
+          return { ...mainJson, source: 'main-json', hasRedditTab: true };
+        }
       }
     }
 
-    // Tier 2: Shreddit HTML feed endpoint in MAIN world when .json is blocked with 403.
+    // Tier 2: Shreddit HTML feed endpoint in MAIN world when .json is blocked with 403 (or already in HTML mode).
     if (htmlPath && (htmlPath.startsWith('/r/') || htmlPath.startsWith('/svc/shreddit/'))) {
       const mainHtml = await executeMainWorldFetch(tab.id, htmlPath, 'html');
       if (mainHtml && mainHtml.ok && typeof mainHtml.html === 'string' && mainHtml.html.includes('<shreddit-post')) {
         return { ...mainHtml, source: 'main-html', hasRedditTab: true };
       }
+      if (mainHtml && mainHtml.status > 0) {
+        lastStatus = mainHtml.status;
+        lastRetry = mainHtml.retryAfter || '';
+      }
+    }
+
+    if (preferHtml) {
+      continue;
     }
 
     // Fallback: isolated-world content script message relay (keeps backward compatibility).

@@ -4,6 +4,13 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-21
+
+### Fixed
+- **Shreddit HTML pagination loop** — Fixed `extractMorePostsCursor()` matching unrelated `cursor="..."` attributes instead of the actual `community-more-posts` `src` URL. Reddrop now preserves Reddit's exact `nextUrl`, tracks `seenHtmlUrls` / `seenCursors`, remembers `preferHtml` to avoid redundant 403 `.json` probes on pages 2+, and automatically hands off to **Live Tab Scroll Mode** if pagination stalls or repeats.
+- **More accurate gallery duplicate detection** — A previous single-photo record no longer falsely blocks a full multi-slide gallery unless the post is explicitly in the history ledger (`Also skip deleted history IDs`). Duplicate log entries now state the exact matched reason (existing file, slide index, URL match, or history ledger).
+- Support for single-quoted HTML attributes in `parseShredditHtmlPosts()`.
+
 ## [1.3.0] - 2026-12-21
 
 ### Fixed

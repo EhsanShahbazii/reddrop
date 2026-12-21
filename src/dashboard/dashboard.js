@@ -224,7 +224,7 @@ async function savePrefs() {
   });
 }
 
-async function fetchListingPage(url, htmlPath, signal) {
+async function fetchListingPage(url, htmlPath, preferHtml, signal) {
   let attempt = 0;
   while (attempt < 2) {
     attempt += 1;
@@ -234,7 +234,8 @@ async function fetchListingPage(url, htmlPath, signal) {
       resPayload = await chrome.runtime.sendMessage({
         type: 'REDDROP_FETCH_LISTING',
         url,
-        htmlPath
+        htmlPath,
+        preferHtml
       });
     } else {
       const res = await fetch(url, {
@@ -590,8 +591,13 @@ async function startBulkDownload() {
   setRunBadge('running', 'Running');
 
   const seenRunPostIds = new Set();
+  const seenHtmlUrls = new Set();
+  const seenCursors = new Set();
   const maxPages = Math.max(15, Math.ceil(targetCount * 0.45));
   let after = '';
+  let nextHtmlPath = '';
+  let preferHtml = false;
+  let stalePages = 0;
   let page = 0;
 
   try {
@@ -607,7 +613,7 @@ async function startBulkDownload() {
         after,
         limit: 100
       });
-      const htmlPath = buildHtmlListingPath({
+      const htmlPath = nextHtmlPath || buildHtmlListingPath({
         subreddit: parsed.subreddit,
         sort,
         time,
@@ -618,15 +624,14 @@ async function startBulkDownload() {
 
       let pageRes;
       try {
-        pageRes = await fetchListingPage(listingUrl, htmlPath, signal);
+        pageRes = await fetchListingPage(listingUrl, htmlPath, preferHtml, signal);
       } catch (fetchErr) {
-        // Automatic fallback: when Reddit blocks API/fetch requests with 403, switch to live tab scroll harvesting!
         if (fetchErr?.status === 403 && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
           appendLog({
             kind: 'partial',
             title: `r/${parsed.subreddit}`,
             permalink: `/r/${parsed.subreddit}/`,
-            detail: 'Reddit blocked background fetch (HTTP 403) — switched to live Reddit tab scroll mode',
+            detail: 'Switched to live Reddit tab scroll mode',
             mediaType: 'LIVE'
           });
           await runLiveTabHarvest({
@@ -645,10 +650,12 @@ async function startBulkDownload() {
         throw fetchErr;
       }
 
+      const beforeSeen = seenRunPostIds.size;
+
       if (pageRes.format === 'html' && typeof pageRes.html === 'string') {
+        preferHtml = true;
         const parsedHtml = Dedupe.parseShredditHtmlPosts(pageRes.html);
         if (parsedHtml.posts.length === 0) break;
-        after = parsedHtml.after || '';
 
         for (const info of parsedHtml.posts) {
           if (runtime.stats.saved >= targetCount || signal.aborted) break;
@@ -666,10 +673,56 @@ async function startBulkDownload() {
             signal
           });
         }
+
+        const newPostsThisPage = seenRunPostIds.size - beforeSeen;
+        if (newPostsThisPage === 0) {
+          stalePages += 1;
+        } else {
+          stalePages = 0;
+        }
+
+        // Guard against repeating cursors/URLs in Shreddit HTML pagination -> switch to live tab scroll!
+        const nextUrlCandidate = parsedHtml.nextUrl || '';
+        const nextCursorCandidate = parsedHtml.after || '';
+        const repeatedUrl = nextUrlCandidate && seenHtmlUrls.has(nextUrlCandidate);
+        const repeatedCursor = !nextUrlCandidate && nextCursorCandidate && seenCursors.has(nextCursorCandidate);
+
+        if (stalePages >= 2 || repeatedUrl || repeatedCursor || (!nextUrlCandidate && !nextCursorCandidate)) {
+          if (runtime.stats.saved < targetCount && !signal.aborted && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+            appendLog({
+              kind: 'partial',
+              title: `r/${parsed.subreddit}`,
+              permalink: `/r/${parsed.subreddit}/`,
+              detail: `HTML pagination stopped after page ${page} (${seenRunPostIds.size} seen) — continuing via live tab scroll`,
+              mediaType: 'LIVE'
+            });
+            await runLiveTabHarvest({
+              subreddit: parsed.subreddit,
+              sort,
+              time,
+              targetCount,
+              filters,
+              skipDuplicates,
+              dedupeIndex,
+              seenRunPostIds,
+              signal
+            });
+          }
+          break;
+        }
+
+        if (nextUrlCandidate) {
+          seenHtmlUrls.add(nextUrlCandidate);
+          nextHtmlPath = nextUrlCandidate;
+        }
+        if (nextCursorCandidate) {
+          seenCursors.add(nextCursorCandidate);
+          after = nextCursorCandidate;
+        }
       } else {
         const children = pageRes.data?.data?.children;
         if (!Array.isArray(children) || children.length === 0) break;
-        after = pageRes.data?.data?.after || '';
+        const nextAfter = pageRes.data?.data?.after || '';
 
         for (const child of children) {
           if (runtime.stats.saved >= targetCount || signal.aborted) break;
@@ -690,9 +743,16 @@ async function startBulkDownload() {
             signal
           });
         }
+
+        const newPostsThisPage = seenRunPostIds.size - beforeSeen;
+        if (newPostsThisPage === 0) stalePages += 1;
+        else stalePages = 0;
+
+        if (!nextAfter || seenCursors.has(nextAfter) || stalePages >= 3) break;
+        seenCursors.add(nextAfter);
+        after = nextAfter;
       }
 
-      if (!after) break;
       await delay(REQUEST_GAP_MS, signal);
     }
 

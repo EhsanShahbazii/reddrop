@@ -192,4 +192,37 @@ test('parseShredditHtmlPosts extracts images, galleries, videos, and pagination 
   assert.equal(parsed.posts[1].postType, 'video');
   assert.ok(parsed.posts[1].videoUrls.includes('https://v.redd.it/clip77'));
   assert.equal(parsed.after, 'dDNfYWJj');
+  assert.equal(parsed.nextUrl, '/svc/shreddit/community-more-posts/hot/?after=dDNfYWJj&name=pics&feedLength=25');
+});
+
+test('parseShredditHtmlPosts handles single-quoted attributes and never confuses unrelated cursor attributes', () => {
+  const html = `
+    <shreddit-post id='t3_sq1' post-type='image' content-href='https://i.redd.it/sq.png'
+      permalink='/r/photography/comments/sq1/test/' post-title='Single quotes' subreddit-prefixed-name='r/photography'
+      cursor='unrelated_token'>
+      <img src='https://preview.redd.it/sq.png?width=640&amp;s=abc' />
+    </shreddit-post>
+  `;
+  const parsed = Dedupe.parseShredditHtmlPosts(html);
+  assert.equal(parsed.posts.length, 1);
+  assert.equal(parsed.posts[0].postId, 'sq1');
+  assert.equal(parsed.after, '');
+  assert.equal(parsed.nextUrl, '');
+});
+
+test('single-post filename does not falsely mark a multi-slide gallery as already saved', () => {
+  const index = Dedupe.buildDedupeIndex({
+    folderEntries: [{ path: 'photography/photography - Photo (abc123).jpg' }],
+    includeLedger: false
+  });
+  const res = Dedupe.filterDuplicateItems({
+    postId: 'abc123',
+    items: [
+      { kind: 'image', candidates: ['https://i.redd.it/new1.jpg'] },
+      { kind: 'image', candidates: ['https://i.redd.it/new2.jpg'] }
+    ],
+    index
+  });
+  assert.equal(res.action, 'download');
+  assert.equal(res.itemsToDownload.length, 2);
 });

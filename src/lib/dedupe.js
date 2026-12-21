@@ -144,6 +144,7 @@
     const postIds = new Set();
     const singlePostIds = new Set();
     const galleryItemKeys = new Set();
+    const ledgerPostIds = new Set();
     const basenames = new Set();
     const urlKeys = new Set();
 
@@ -192,6 +193,7 @@
         ledgerCount += 1;
         postIds.add(clean);
         singlePostIds.add(clean);
+        ledgerPostIds.add(clean);
       }
     }
 
@@ -199,6 +201,7 @@
       postIds,
       singlePostIds,
       galleryItemKeys,
+      ledgerPostIds,
       basenames,
       urlKeys,
       counts: {
@@ -231,19 +234,18 @@
   }
 
   function isItemDuplicate(postId, itemIndex, total, item, index) {
-    if (!index) return false;
+    if (!index) return '';
     const cleanId = typeof postId === 'string' ? postId.trim().replace(/^t3_/i, '').toLowerCase() : '';
 
     if (cleanId) {
       if (total <= 1 && index.singlePostIds.has(cleanId)) {
-        return true;
+        return 'Post already exists in folder or downloads';
       }
       if (total > 1 && index.galleryItemKeys.has(`${cleanId}:${itemIndex}`)) {
-        return true;
+        return `Slide ${itemIndex + 1} already exists`;
       }
-      // If ledger-only mode marked the entire post saved as singlePostIds, respect it.
-      if (total > 1 && index.singlePostIds.has(cleanId) && index.galleryItemKeys.size === 0) {
-        return true;
+      if (total > 1 && index.ledgerPostIds && index.ledgerPostIds.has(cleanId)) {
+        return 'Post already in saved history';
       }
     }
 
@@ -251,11 +253,11 @@
     for (const url of candidates) {
       const uk = normalizeUrlKey(url);
       if (uk && index.urlKeys.has(uk)) {
-        return true;
+        return 'Image/video URL already exists on disk';
       }
     }
 
-    return false;
+    return '';
   }
 
   function filterDuplicateItems({ postId, items, index }) {
@@ -278,11 +280,14 @@
     const total = items.length;
     const itemsToDownload = [];
     let skippedCount = 0;
+    let firstReason = '';
 
     for (let i = 0; i < total; i += 1) {
       const item = items[i];
-      if (isItemDuplicate(postId, i, total, item, index)) {
+      const dupReason = isItemDuplicate(postId, i, total, item, index);
+      if (dupReason) {
         skippedCount += 1;
+        if (!firstReason) firstReason = dupReason;
       } else {
         itemsToDownload.push({
           ...item,
@@ -297,7 +302,7 @@
         action: 'skip-all',
         itemsToDownload: [],
         skippedCount,
-        reason: total > 1 ? 'All gallery items already saved' : 'Already exists on disk'
+        reason: total > 1 ? `All ${total} items already saved (${firstReason})` : (firstReason || 'Already exists on disk')
       };
     }
 
@@ -328,10 +333,11 @@
   }
 
   function extractXmlAttr(tagStr, attrName) {
-    const regex = new RegExp(`\\b${attrName}\\s*=\\s*"([^"]*)"`, 'i');
+    const regex = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
     const m = tagStr.match(regex);
     if (!m) return '';
-    return m[1]
+    const raw = m[1] !== undefined ? m[1] : m[2];
+    return raw
       .replace(/&amp;/g, '&')
       .replace(/&quot;/g, '"')
       .replace(/&#39;/g, "'")
@@ -339,24 +345,40 @@
       .replace(/&gt;/g, '>');
   }
 
-  function extractMorePostsCursor(html) {
+  function extractMorePostsUrl(html) {
     if (typeof html !== 'string' || !html) return '';
-    // Look for Shreddit faceplate-partial pointing to community-more-posts with after=<token>
+    const partialMatch = html.match(/src\s*=\s*(?:"(\/svc\/shreddit\/community-more-posts\/[^"]+)"|'(\/svc\/shreddit\/community-more-posts\/[^']+)')/i);
+    if (partialMatch) {
+      return (partialMatch[1] || partialMatch[2]).replace(/&amp;/g, '&');
+    }
+    return '';
+  }
+
+  function extractMorePostsCursor(html) {
+    const nextUrl = extractMorePostsUrl(html);
+    if (nextUrl) {
+      const qIdx = nextUrl.indexOf('?');
+      if (qIdx !== -1) {
+        const params = new URLSearchParams(nextUrl.slice(qIdx + 1));
+        const after = params.get('after');
+        if (after) return after;
+      }
+    }
+    if (typeof html !== 'string' || !html) return '';
     const matches = html.matchAll(/community-more-posts[^"'>\s]*\?([^"'>\s]+)/gi);
     for (const m of matches) {
-      const qs = m[1].replace(/&amp;/g, '&');
-      const params = new URLSearchParams(qs);
+      const params = new URLSearchParams(m[1].replace(/&amp;/g, '&'));
       const after = params.get('after');
       if (after) return after;
     }
-    const cursorMatch = html.match(/\bcursor\s*=\s*"([^"]+)"/i);
-    if (cursorMatch) return cursorMatch[1];
     return '';
   }
 
   function parseShredditHtmlPosts(html) {
+    const nextUrl = extractMorePostsUrl(html);
+    const after = extractMorePostsCursor(html);
     if (typeof html !== 'string' || !html.includes('<shreddit-post')) {
-      return { posts: [], after: extractMorePostsCursor(html) };
+      return { posts: [], after, nextUrl };
     }
 
     const posts = [];
@@ -407,7 +429,7 @@
           ? (srcset.split(/,\s+(?=https?:\/\/|\/)/).pop()?.trim().split(/\s+/)[0] || src)
           : src;
         if (!picked) continue;
-        if (/redditstatic\.com|styles\.redditmedia\.com|emoji\.redditmedia\.com|avatar|snoovatar/i.test(picked)) continue;
+        if (/redditstatic\.com|styles\.redditmedia\.com|emoji\.redditmedia\.com|avatar|snoovatar|award_images|communityicon|pixel/i.test(picked)) continue;
         if (!mediaUrls.includes(picked)) mediaUrls.push(picked);
       }
 
@@ -428,7 +450,7 @@
       });
     }
 
-    return { posts, after: extractMorePostsCursor(html) };
+    return { posts, after, nextUrl };
   }
 
   const api = {
@@ -448,6 +470,7 @@
     filterDuplicateItems,
     classifyPostMedia,
     matchesMediaFilters,
+    extractMorePostsUrl,
     extractMorePostsCursor,
     parseShredditHtmlPosts
   };
