@@ -49,7 +49,7 @@ Reddit hosts `v.redd.it` video and audio as separate DASH/CMAF streams. Instead 
 - Stateless across restarts (all preferences and download statistics live in `chrome.storage.local`)
 - Probes image candidates (`HEAD`, falling back to `GET Range: bytes=0-0` on `405`/`403`) so broken URLs never pollute Chrome's downloads list
 - Coordinates single-instance `chrome.offscreen` creation with a concurrency promise lock
-- Tracks up to 500 recently saved post IDs for subtle in-feed **Saved** indicators
+- Tracks up to 5,000 recently saved post IDs for subtle in-feed **Saved** indicators and optional history deduplication
 
 ### 4. Content Script (`src/content/content.js`)
 - Batch-processes posts inside `requestAnimationFrame` with optional `scheduler.yield()` to keep infinite scrolling smooth
@@ -64,4 +64,6 @@ Reddit hosts `v.redd.it` video and audio as separate DASH/CMAF streams. Instead 
 | `downloads` | Save files directly to `Downloads/Reddrop/` and open the Downloads folder |
 | `storage` | Persist user preferences, total count, and saved post IDs locally |
 | `offscreen` | Run local MP4 remuxing and create temporary `blob:` URLs for video downloads |
+| `scripting` | Run `MAIN`-world same-origin Reddit listing fetches and inject the content script on open Reddit tabs |
 | Scoped `host_permissions` | Access Reddit pages, Reddit media CDNs (`i.redd.it`, `preview.redd.it`, `external-preview.redd.it`, `v.redd.it`), and `i.imgur.com` |
+| `optional_host_permissions` | Requested per origin only when the user enables and tests/triggers the optional Telegram Bot Bridge |

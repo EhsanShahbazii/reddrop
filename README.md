@@ -30,8 +30,9 @@ Reddit feeds compress images into downscaled `preview.redd.it` thumbnails and sp
 - **Multi-post batch selection** — Pick multiple image, gallery, and video posts using the circular toggle beside **Save**, then click **Download All** in the floating action bar.
 - **Bulk subreddit dashboard** — Open the full dashboard tab, paste any subreddit URL, pick the post count and media types (images, galleries, videos, GIFs), and download cleanly with pause/resume/stop controls.
 - **macOS Liquid Glass dashboard & popup** — Translucent frosted glass UI inspired by [0kzh/glisse](https://github.com/0kzh/glisse) (segmented controls, specular rims, squircle corners, macOS switches, light/dark modes) paired with clean Reddit-native in-feed controls.
-- **Same-origin Reddit listing bridge** — Bulk downloads route `.json` requests through any open Reddit tab session (`credentials: 'same-origin'`) to avoid `HTTP 403` blocks from Reddit's edge WAF.
-- **Folder-aware duplicate protection** — Automatically checks existing Chrome downloads and an optional linked local folder (recursively across all subfolders via the File System Access API) to skip duplicate posts and even individual already-saved gallery slides without overwriting or re-downloading.
+- **Browser-session Reddit listing bridge** — Bulk downloads route requests through an open Reddit tab using a 3-stage pipeline (`MAIN`-world `.json` → Shreddit HTML → live-tab auto-scroll DOM harvesting) to avoid `HTTP 403` blocks from Reddit's edge WAF.
+- **Exact folder-based duplicate protection** — Link your local `Downloads/Reddrop` folder once (via the File System Access API) to use the live directory listing on disk as the sole source of truth: existing files are always skipped, and deleting a file lets you re-download it immediately. Chrome Downloads (`exists` + `in_progress` refresh) serves as a fallback when unlinked.
+- **Optional Telegram Bot Bridge** — Push collected image, gallery, and GIF batches from your authenticated Reddit tab to a self-hosted [reddrop-bot](https://github.com/EhsanShahbazii/reddrop-bot) `ingest.php` endpoint on click (requires explicit per-origin host permission).
 - **Crossposts & inline media** — Recursively unwraps `crosspost_parent_list`, extracts inline self-post images, converts `i.imgur.com/*.gifv` to `.gif`, and supports direct external image links.
 - **Native-feeling UI** — Sits cleanly inside both modern Reddit (`www.reddit.com` / `sh.reddit.com` open Shadow DOM) and Classic Reddit (`old.reddit.com`), adapting automatically to light and dark modes.
 - **Private & zero-tracking** — Zero cookies read, zero analytics, zero external servers, zero inline scripts.
@@ -56,7 +57,7 @@ Reddit feeds compress images into downscaled `preview.redd.it` thumbnails and sp
 
 ### Option 1 — From GitHub Releases (Recommended)
 
-1. Download `reddrop-v1.0.0.zip` from the [Latest Release](https://github.com/EhsanShahbazii/reddrop/releases/latest) page.
+1. Download the latest `reddrop-v*.zip` from the [Latest Release](https://github.com/EhsanShahbazii/reddrop/releases/latest) page.
 2. Unzip the archive into a permanent folder.
 3. Open `chrome://extensions` (works in Chrome, Brave, Edge, Arc, and Vivaldi).
 4. Enable **Developer mode** in the top-right corner.
@@ -145,9 +146,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for deep technical details on t
 | Permission | Reason |
 |------------|--------|
 | `downloads` | Save downloaded images/videos and open the default Downloads folder |
-| `storage` | Store preferences, download count, and up to 500 saved post IDs locally |
+| `storage` | Store preferences, download count, and up to 5,000 saved post IDs locally |
 | `offscreen` | Run local MP4 remuxing and create temporary `blob:` URLs for video + audio merges |
+| `scripting` | Execute same-origin Reddit listing fetches inside an open Reddit tab's `MAIN` world and re-inject the content script on pre-existing tabs |
 | `host_permissions` | Strictly scoped to Reddit domains, Reddit media CDNs (`i.redd.it`, `preview.redd.it`, `external-preview.redd.it`, `v.redd.it`), and `i.imgur.com` |
+| `optional_host_permissions` | Requested per origin only if you configure the optional Telegram Bot Bridge and click **Test Connection** or **Send to Telegram Bot** |
 
 Read the full [Privacy Policy](docs/PRIVACY.md).
 
@@ -161,7 +164,7 @@ Requirements: **Node.js >= 20** (optional: **FFmpeg** for binary MP4 verificatio
 npm run validate   # Validate manifest, icons, CSP rules, and JS syntax
 npm test           # Run unit, service worker, and FFmpeg MP4 remux tests
 npm run check      # Run both validation and tests
-npm run build      # Create dist/reddrop-v1.0.0.zip
+npm run build      # Create dist/reddrop-v<version>.zip
 npm run icons      # Regenerate PNG icons
 ```
 
