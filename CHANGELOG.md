@@ -4,6 +4,19 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- **Bulk Subreddit Dashboard** (`src/dashboard/`) accessible directly from the popup (**Open Bulk Dashboard**).
+- Accepts any subreddit URL or name (e.g., `https://www.reddit.com/r/photography/`, `r/photography`, `photography`) with sort (`Hot`, `New`, `Top`, `Rising`), time range, and configurable post count (`1–500` with quick-select pills).
+- Granular media-type filters for **Images**, **Galleries**, **Videos**, and **GIFs**, plus **Pause / Resume / Stop** controls, automatic HTTP `429` retry backoff, live progress bar, and activity log.
+- **3-layer folder-aware duplicate protection** (`src/lib/dedupe.js` & `src/lib/handle-store.js`):
+  1. Recursive disk scan via the File System Access API (`Link Folder` persisted in IndexedDB) so even manually moved or copied files are detected.
+  2. Automatic `chrome.downloads.search({ state: 'complete', exists: true })` scan matching both post IDs and normalized media URLs.
+  3. Optional history-ledger toggle (`Also skip deleted posts from history`, off by default so deleted files can be re-downloaded cleanly).
+- Partial gallery deduplication preserving exact original slide numbering (`originalIndex` / `originalTotal`, e.g., skipping `_01`/`_02` and saving `_03`/`_04`).
+- Expanded saved post ID ledger capacity (`5,000` IDs) in `src/background/service-worker.js`.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

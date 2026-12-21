@@ -1,0 +1,646 @@
+'use strict';
+
+const Media = globalThis.ReddropMedia;
+const Dedupe = globalThis.ReddropDedupe;
+const HandleStore = globalThis.ReddropHandleStore;
+
+const DASHBOARD_PREFS_KEY = 'dashboardPrefs';
+const DEFAULT_PREFS = {
+  subredditInput: '',
+  sort: 'hot',
+  time: 'month',
+  limit: 25,
+  images: true,
+  galleries: true,
+  videos: true,
+  gifs: true,
+  skipDuplicates: true,
+  includeLedger: false
+};
+
+const MAX_LOG_ITEMS = 250;
+const REQUEST_GAP_MS = 650;
+const POST_GAP_MS = 220;
+
+const runtime = {
+  running: false,
+  paused: false,
+  abortController: null,
+  linkedHandle: null,
+  folderEntries: [],
+  stats: { saved: 0, skipped: 0, filtered: 0, failed: 0 }
+};
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function delay(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timer);
+        resolve();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+async function waitWhilePaused(signal) {
+  while (runtime.paused && !signal?.aborted) {
+    await delay(150, signal);
+  }
+}
+
+function updateStatsUI() {
+  $('statSaved').textContent = String(runtime.stats.saved);
+  $('statSkipped').textContent = String(runtime.stats.skipped);
+  $('statFiltered').textContent = String(runtime.stats.filtered);
+  $('statFailed').textContent = String(runtime.stats.failed);
+}
+
+function setProgress(current, target, statusMessage) {
+  const safeTarget = Math.max(1, target);
+  const pct = Math.min(100, Math.round((current / safeTarget) * 100));
+  $('progressText').textContent = `${current} / ${target}`;
+  $('progressFill').style.width = `${pct}%`;
+  $('progressBar').setAttribute('aria-valuenow', String(pct));
+  if (typeof statusMessage === 'string') {
+    $('statusLine').textContent = statusMessage;
+  }
+}
+
+function setRunBadge(state, label) {
+  const badge = $('runBadge');
+  badge.dataset.state = state;
+  badge.textContent = label;
+}
+
+function appendLog({ kind, title, permalink, detail, mediaType }) {
+  const list = $('logList');
+  const empty = list.querySelector('.log-empty');
+  if (empty) empty.remove();
+
+  const row = document.createElement('div');
+  row.className = 'log-item';
+
+  const tag = document.createElement('span');
+  tag.className = 'log-tag';
+  tag.dataset.kind = kind;
+  tag.textContent = kind;
+
+  const copy = document.createElement('div');
+  copy.className = 'log-copy';
+
+  if (permalink) {
+    const link = document.createElement('a');
+    link.className = 'log-link';
+    link.href = permalink.startsWith('http') ? permalink : `https://www.reddit.com${permalink}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = title || 'Untitled post';
+    copy.appendChild(link);
+  } else {
+    const span = document.createElement('span');
+    span.className = 'log-link';
+    span.textContent = title || 'Untitled post';
+    copy.appendChild(span);
+  }
+
+  const sub = document.createElement('span');
+  sub.className = 'log-detail';
+  sub.textContent = detail || '';
+  copy.appendChild(sub);
+
+  const typeEl = document.createElement('span');
+  typeEl.className = 'log-type';
+  typeEl.textContent = mediaType || '';
+
+  row.appendChild(tag);
+  row.appendChild(copy);
+  row.appendChild(typeEl);
+
+  list.prepend(row);
+  while (list.children.length > MAX_LOG_ITEMS) {
+    list.lastElementChild.remove();
+  }
+}
+
+function updateFolderUI(note = '') {
+  const statusLabel = $('folderStatusLabel');
+  const statusDetail = $('folderStatusDetail');
+  const rescanBtn = $('rescanFolderBtn');
+  const unlinkBtn = $('unlinkFolderBtn');
+  const linkBtn = $('linkFolderBtn');
+
+  if (runtime.linkedHandle) {
+    linkBtn.textContent = 'Change Folder';
+    rescanBtn.hidden = false;
+    unlinkBtn.hidden = false;
+    statusLabel.textContent = `Linked folder: ${runtime.linkedHandle.name}`;
+    statusDetail.textContent = note || `${runtime.folderEntries.length} existing file${runtime.folderEntries.length === 1 ? '' : 's'} indexed recursively (+ Chrome Downloads).`;
+  } else {
+    linkBtn.textContent = 'Link Folder';
+    rescanBtn.hidden = true;
+    unlinkBtn.hidden = true;
+    statusLabel.textContent = 'Chrome Downloads scan active';
+    statusDetail.textContent = note || 'Link Downloads/Reddrop to also detect manually copied or moved files.';
+  }
+}
+
+async function scanLinkedFolder(handle, requestPerm = false) {
+  if (!handle) {
+    runtime.folderEntries = [];
+    updateFolderUI();
+    return [];
+  }
+
+  try {
+    let perm = 'granted';
+    if (typeof handle.queryPermission === 'function') {
+      perm = await handle.queryPermission({ mode: 'read' });
+    }
+    if (perm !== 'granted' && requestPerm && typeof handle.requestPermission === 'function') {
+      perm = await handle.requestPermission({ mode: 'read' });
+    }
+    if (perm !== 'granted') {
+      updateFolderUI('Click Rescan to grant read access to this folder.');
+      return [];
+    }
+
+    updateFolderUI('Scanning folder contents…');
+    const entries = await HandleStore.scanDirectoryRecursively(handle);
+    runtime.folderEntries = entries;
+    updateFolderUI();
+    return entries;
+  } catch (err) {
+    updateFolderUI(`Could not scan folder: ${err?.message || 'permission denied'}`);
+    return [];
+  }
+}
+
+async function loadExistingDownloads() {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+    return { items: [], ledgerIds: [] };
+  }
+  const [dlRes, stored] = await Promise.all([
+    chrome.runtime.sendMessage({ type: 'REDDROP_CHECK_DOWNLOADS' }).catch(() => ({ items: [] })),
+    chrome.storage.local.get({ savedPostIds: [] })
+  ]);
+  return {
+    items: Array.isArray(dlRes?.items) ? dlRes.items : [],
+    ledgerIds: Array.isArray(stored?.savedPostIds) ? stored.savedPostIds : []
+  };
+}
+
+async function savePrefs() {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const prefs = {
+    subredditInput: $('subredditInput').value.trim(),
+    sort: $('sortSelect').value,
+    time: $('timeSelect').value,
+    limit: Math.min(500, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25)),
+    images: $('fltImages').checked,
+    galleries: $('fltGalleries').checked,
+    videos: $('fltVideos').checked,
+    gifs: $('fltGifs').checked,
+    skipDuplicates: $('optSkipDuplicates').checked,
+    includeLedger: $('optIncludeLedger').checked
+  };
+  await chrome.storage.local.set({
+    [DASHBOARD_PREFS_KEY]: prefs,
+    organizeBySubreddit: $('optOrganizeSub').checked
+  });
+}
+
+async function fetchListingPage(url, signal) {
+  let attempt = 0;
+  while (attempt < 2) {
+    attempt += 1;
+    const res = await fetch(url, {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+      signal
+    });
+
+    if (res.status === 429 && attempt < 2) {
+      const retryHeader = Number.parseInt(res.headers.get('retry-after') || '6', 10);
+      const waitSec = Math.min(30, Math.max(3, Number.isFinite(retryHeader) ? retryHeader : 6));
+      for (let s = waitSec; s > 0 && !signal.aborted; s -= 1) {
+        $('statusLine').textContent = `Rate limited by Reddit — retrying in ${s}s…`;
+        await delay(1000, signal);
+      }
+      continue;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Reddit returned HTTP ${res.status}`);
+    }
+    return await res.json();
+  }
+  throw new Error('Reddit request failed after retry');
+}
+
+function setRunningControls(isRunning) {
+  runtime.running = isRunning;
+  $('startBtn').disabled = isRunning;
+  $('pauseBtn').hidden = !isRunning;
+  $('stopBtn').hidden = !isRunning;
+  $('subredditInput').disabled = isRunning;
+  $('sortSelect').disabled = isRunning;
+  $('timeSelect').disabled = isRunning;
+  $('limitInput').disabled = isRunning;
+  if (!isRunning) {
+    runtime.paused = false;
+    $('pauseBtn').textContent = 'Pause';
+  }
+}
+
+async function startBulkDownload() {
+  if (runtime.running) return;
+
+  const rawInput = $('subredditInput').value.trim();
+  const parsed = Dedupe.parseSubredditInput(rawInput);
+  const hint = $('subredditHint');
+
+  if (!parsed) {
+    hint.textContent = 'Please enter a valid Reddit subreddit URL or name (e.g. r/photography).';
+    hint.classList.add('error');
+    $('subredditInput').focus();
+    return;
+  }
+
+  hint.classList.remove('error');
+  if (parsed.sortFromUrl) $('sortSelect').value = parsed.sortFromUrl;
+  if (parsed.timeFromUrl) {
+    $('timeSelect').value = parsed.timeFromUrl;
+    $('timeField').hidden = $('sortSelect').value !== 'top';
+  }
+  hint.textContent = `Target: r/${parsed.subreddit}`;
+
+  const filters = {
+    images: $('fltImages').checked,
+    galleries: $('fltGalleries').checked,
+    videos: $('fltVideos').checked,
+    gifs: $('fltGifs').checked
+  };
+  if (!filters.images && !filters.galleries && !filters.videos && !filters.gifs) {
+    hint.textContent = 'Select at least one media type to download.';
+    hint.classList.add('error');
+    return;
+  }
+
+  const targetCount = Math.min(500, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25));
+  $('limitInput').value = String(targetCount);
+  const sort = $('sortSelect').value;
+  const time = $('timeSelect').value;
+  const skipDuplicates = $('optSkipDuplicates').checked;
+  const includeLedger = $('optIncludeLedger').checked;
+
+  await savePrefs();
+
+  runtime.stats = { saved: 0, skipped: 0, filtered: 0, failed: 0 };
+  updateStatsUI();
+  runtime.abortController = new AbortController();
+  const { signal } = runtime.abortController;
+
+  setRunningControls(true);
+  setRunBadge('running', 'Scanning…');
+  setProgress(0, targetCount, 'Indexing existing files to prevent duplicates…');
+
+  let dedupeIndex = null;
+  if (skipDuplicates) {
+    if (runtime.linkedHandle) {
+      await scanLinkedFolder(runtime.linkedHandle, true);
+    }
+    const existing = await loadExistingDownloads();
+    dedupeIndex = Dedupe.buildDedupeIndex({
+      folderEntries: runtime.folderEntries,
+      downloadItems: existing.items,
+      ledgerIds: existing.ledgerIds,
+      includeLedger
+    });
+    updateFolderUI(
+      runtime.linkedHandle
+        ? `${dedupeIndex.counts.folderFiles} folder files & ${dedupeIndex.counts.existingDownloads} Chrome downloads indexed (${dedupeIndex.counts.uniquePostIds} post IDs).`
+        : `${dedupeIndex.counts.existingDownloads} existing Chrome downloads indexed (${dedupeIndex.counts.uniquePostIds} post IDs).`
+    );
+  }
+
+  setRunBadge('running', 'Running');
+
+  const seenRunPostIds = new Set();
+  const maxPages = Math.max(15, Math.ceil(targetCount * 0.45));
+  let after = '';
+  let page = 0;
+
+  try {
+    while (runtime.stats.saved < targetCount && page < maxPages && !signal.aborted) {
+      await waitWhilePaused(signal);
+      if (signal.aborted) break;
+
+      page += 1;
+      const listingUrl = Dedupe.buildSubredditJsonUrl({
+        subreddit: parsed.subreddit,
+        sort,
+        time,
+        after,
+        limit: 100
+      });
+
+      setProgress(runtime.stats.saved, targetCount, `Fetching r/${parsed.subreddit} (${sort}) — page ${page}…`);
+      const payload = await fetchListingPage(listingUrl, signal);
+      const children = payload?.data?.children;
+      if (!Array.isArray(children) || children.length === 0) break;
+
+      after = payload?.data?.after || '';
+
+      for (const child of children) {
+        if (runtime.stats.saved >= targetCount || signal.aborted) break;
+        await waitWhilePaused(signal);
+        if (signal.aborted) break;
+
+        const rawPost = child?.data;
+        if (!rawPost || rawPost.stickied && page === 1 && !rawPost.url) continue;
+
+        const resolved = Media.resolvePostFromJson(rawPost);
+        if (!resolved || !resolved.post?.id) continue;
+
+        const postId = resolved.post.id;
+        if (seenRunPostIds.has(postId)) continue;
+        seenRunPostIds.add(postId);
+
+        const mediaType = Dedupe.classifyPostMedia(rawPost, resolved.images);
+        if (!Dedupe.matchesMediaFilters(rawPost, resolved.images, filters)) {
+          runtime.stats.filtered += 1;
+          updateStatsUI();
+          continue;
+        }
+
+        const dedupeDecision = skipDuplicates
+          ? Dedupe.filterDuplicateItems({ postId, items: resolved.images, index: dedupeIndex })
+          : Dedupe.filterDuplicateItems({ postId, items: resolved.images, index: null });
+
+        if (dedupeDecision.action === 'skip-all') {
+          runtime.stats.skipped += 1;
+          updateStatsUI();
+          appendLog({
+            kind: 'duplicate',
+            title: resolved.post.title,
+            permalink: resolved.post.permalink,
+            detail: dedupeDecision.reason,
+            mediaType
+          });
+          continue;
+        }
+
+        setProgress(
+          runtime.stats.saved,
+          targetCount,
+          `Downloading (${mediaType}): ${resolved.post.title.slice(0, 56)}`
+        );
+
+        try {
+          const response = await chrome.runtime.sendMessage({
+            type: 'REDDROP_SAVE_POST',
+            post: resolved.post,
+            images: dedupeDecision.itemsToDownload
+          });
+
+          if (response && response.ok) {
+            runtime.stats.saved += 1;
+            updateStatsUI();
+
+            if (dedupeIndex) {
+              for (const downloadedItem of dedupeDecision.itemsToDownload) {
+                Dedupe.recordItemInIndex(
+                  dedupeIndex,
+                  postId,
+                  downloadedItem.originalIndex,
+                  downloadedItem.originalTotal,
+                  '',
+                  downloadedItem.candidates || []
+                );
+              }
+            }
+
+            appendLog({
+              kind: dedupeDecision.action === 'skip-partial' ? 'partial' : 'saved',
+              title: resolved.post.title,
+              permalink: resolved.post.permalink,
+              detail: dedupeDecision.action === 'skip-partial'
+                ? `Saved ${response.saved} new file${response.saved === 1 ? '' : 's'} (${dedupeDecision.skippedCount} duplicate${dedupeDecision.skippedCount === 1 ? '' : 's'} skipped)`
+                : (response.videoMutedFallback
+                  ? 'Saved video (audio track could not be merged)'
+                  : `Saved ${response.saved} file${response.saved === 1 ? '' : 's'}`),
+              mediaType
+            });
+          } else {
+            runtime.stats.failed += 1;
+            updateStatsUI();
+            appendLog({
+              kind: 'error',
+              title: resolved.post.title,
+              permalink: resolved.post.permalink,
+              detail: response?.error || 'Download failed',
+              mediaType
+            });
+          }
+        } catch (err) {
+          runtime.stats.failed += 1;
+          updateStatsUI();
+          appendLog({
+            kind: 'error',
+            title: resolved.post.title,
+            permalink: resolved.post.permalink,
+            detail: err?.message || 'Unexpected error',
+            mediaType
+          });
+        }
+
+        await delay(POST_GAP_MS, signal);
+      }
+
+      if (!after) break;
+      await delay(REQUEST_GAP_MS, signal);
+    }
+
+    if (signal.aborted) {
+      setRunBadge('paused', 'Stopped');
+      setProgress(runtime.stats.saved, targetCount, `Stopped — ${runtime.stats.saved} saved, ${runtime.stats.skipped} duplicates skipped.`);
+    } else if (runtime.stats.saved < targetCount) {
+      setRunBadge('done', 'Finished');
+      setProgress(
+        runtime.stats.saved,
+        targetCount,
+        `Reached end of available posts — ${runtime.stats.saved} saved, ${runtime.stats.skipped} duplicates skipped.`
+      );
+    } else {
+      setRunBadge('done', 'Complete');
+      setProgress(
+        runtime.stats.saved,
+        targetCount,
+        `Done! Saved ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} (${runtime.stats.skipped} duplicate${runtime.stats.skipped === 1 ? '' : 's'} skipped).`
+      );
+    }
+  } catch (err) {
+    setRunBadge('error', 'Error');
+    setProgress(runtime.stats.saved, targetCount, err?.message || 'Failed to fetch subreddit.');
+    appendLog({
+      kind: 'error',
+      title: `r/${parsed.subreddit}`,
+      permalink: `/r/${parsed.subreddit}/`,
+      detail: err?.message || 'Network or access error',
+      mediaType: 'LIST'
+    });
+  } finally {
+    runtime.abortController = null;
+    setRunningControls(false);
+  }
+}
+
+async function init() {
+  // Restore preferences
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    const stored = await chrome.storage.local.get({
+      [DASHBOARD_PREFS_KEY]: DEFAULT_PREFS,
+      organizeBySubreddit: false
+    });
+    const prefs = { ...DEFAULT_PREFS, ...(stored[DASHBOARD_PREFS_KEY] || {}) };
+    $('subredditInput').value = prefs.subredditInput || '';
+    $('sortSelect').value = prefs.sort || 'hot';
+    $('timeSelect').value = prefs.time || 'month';
+    $('limitInput').value = String(prefs.limit || 25);
+    $('fltImages').checked = prefs.images !== false;
+    $('fltGalleries').checked = prefs.galleries !== false;
+    $('fltVideos').checked = prefs.videos !== false;
+    $('fltGifs').checked = prefs.gifs !== false;
+    $('optSkipDuplicates').checked = prefs.skipDuplicates !== false;
+    $('optIncludeLedger').checked = Boolean(prefs.includeLedger);
+    $('optOrganizeSub').checked = Boolean(stored.organizeBySubreddit);
+  }
+
+  $('timeField').hidden = $('sortSelect').value !== 'top';
+  $('progressText').textContent = `0 / ${$('limitInput').value}`;
+
+  // Restore saved folder handle if available
+  try {
+    const savedHandle = await HandleStore.loadDirectoryHandle();
+    if (savedHandle) {
+      runtime.linkedHandle = savedHandle;
+      await scanLinkedFolder(savedHandle, false);
+    }
+  } catch {
+    // IndexedDB unavailable or empty; Chrome downloads scan remains active.
+  }
+
+  // Event bindings
+  $('sortSelect').addEventListener('change', () => {
+    $('timeField').hidden = $('sortSelect').value !== 'top';
+    savePrefs();
+  });
+
+  $('limitInput').addEventListener('input', () => {
+    if (!runtime.running) {
+      const val = Math.min(500, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25));
+      $('progressText').textContent = `0 / ${val}`;
+    }
+  });
+
+  for (const btn of document.querySelectorAll('.pill-btn[data-limit]')) {
+    btn.addEventListener('click', () => {
+      if (runtime.running) return;
+      $('limitInput').value = btn.dataset.limit;
+      $('progressText').textContent = `0 / ${btn.dataset.limit}`;
+      savePrefs();
+    });
+  }
+
+  for (const id of ['subredditInput', 'timeSelect', 'limitInput', 'fltImages', 'fltGalleries', 'fltVideos', 'fltGifs', 'optSkipDuplicates', 'optIncludeLedger', 'optOrganizeSub']) {
+    $(id).addEventListener('change', () => savePrefs());
+  }
+
+  $('subredditInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !runtime.running) {
+      e.preventDefault();
+      startBulkDownload();
+    }
+  });
+
+  $('linkFolderBtn').addEventListener('click', async () => {
+    if (typeof window.showDirectoryPicker !== 'function') {
+      updateFolderUI('Folder picker is not supported in this browser; Chrome Downloads check remains active.');
+      return;
+    }
+    try {
+      const handle = await window.showDirectoryPicker({ mode: 'read' });
+      runtime.linkedHandle = handle;
+      await HandleStore.saveDirectoryHandle(handle);
+      await scanLinkedFolder(handle, true);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        updateFolderUI(`Could not link folder: ${err?.message || 'error'}`);
+      }
+    }
+  });
+
+  $('rescanFolderBtn').addEventListener('click', async () => {
+    if (runtime.linkedHandle) {
+      await scanLinkedFolder(runtime.linkedHandle, true);
+    }
+  });
+
+  $('unlinkFolderBtn').addEventListener('click', async () => {
+    runtime.linkedHandle = null;
+    runtime.folderEntries = [];
+    try {
+      await HandleStore.clearDirectoryHandle();
+    } catch {
+      // Ignore cleanup errors.
+    }
+    updateFolderUI();
+  });
+
+  $('startBtn').addEventListener('click', () => startBulkDownload());
+
+  $('pauseBtn').addEventListener('click', () => {
+    if (!runtime.running) return;
+    runtime.paused = !runtime.paused;
+    $('pauseBtn').textContent = runtime.paused ? 'Resume' : 'Pause';
+    setRunBadge(runtime.paused ? 'paused' : 'running', runtime.paused ? 'Paused' : 'Running');
+  });
+
+  $('stopBtn').addEventListener('click', () => {
+    if (runtime.abortController) {
+      runtime.abortController.abort();
+    }
+  });
+
+  $('clearLogBtn').addEventListener('click', () => {
+    $('logList').innerHTML = '<div class="log-empty">Log cleared.</div>';
+  });
+
+  $('openFolderTopBtn').addEventListener('click', async () => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      try {
+        await chrome.runtime.sendMessage({ type: 'REDDROP_OPEN_FOLDER' });
+      } catch {
+        // Ignore.
+      }
+    }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  init();
+});

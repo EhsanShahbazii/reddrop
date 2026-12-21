@@ -1,0 +1,353 @@
+(function initReddropDedupe(globalScope) {
+  'use strict';
+
+  const VALID_SORTS = new Set(['hot', 'new', 'top', 'rising']);
+  const VALID_TIMES = new Set(['hour', 'day', 'week', 'month', 'year', 'all']);
+  const REDDIT_HOSTS = new Set([
+    'www.reddit.com',
+    'reddit.com',
+    'old.reddit.com',
+    'sh.reddit.com',
+    'new.reddit.com',
+    'm.reddit.com',
+    'np.reddit.com'
+  ]);
+
+  function normalizeSubredditToken(raw) {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.trim().replace(/^\/?r\//i, '').replace(/\/+$/, '');
+    if (!/^[a-zA-Z0-9_]{2,24}$/.test(cleaned)) return '';
+    return cleaned;
+  }
+
+  function parseSubredditInput(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const trimmed = raw.trim();
+
+    // Direct URL input (e.g. https://www.reddit.com/r/photography/top/?t=month)
+    if (/^https?:\/\//i.test(trimmed)) {
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return null;
+      }
+      if (!REDDIT_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return null;
+      }
+      const match = parsed.pathname.match(/^\/r\/([a-zA-Z0-9_]{2,24})(?:\/(hot|new|top|rising))?\/?$/i);
+      if (!match) return null;
+      const sortFromUrl = match[2] ? match[2].toLowerCase() : '';
+      const timeParam = (parsed.searchParams.get('t') || '').toLowerCase();
+      return {
+        subreddit: match[1],
+        sortFromUrl: VALID_SORTS.has(sortFromUrl) ? sortFromUrl : '',
+        timeFromUrl: VALID_TIMES.has(timeParam) ? timeParam : ''
+      };
+    }
+
+    // Path or plain name input (e.g. r/photography, /r/photography/new, photography)
+    const pathMatch = trimmed.match(/^\/?r\/([a-zA-Z0-9_]{2,24})(?:\/(hot|new|top|rising))?\/?$/i);
+    if (pathMatch) {
+      return {
+        subreddit: pathMatch[1],
+        sortFromUrl: pathMatch[2] ? pathMatch[2].toLowerCase() : '',
+        timeFromUrl: ''
+      };
+    }
+
+    const plain = normalizeSubredditToken(trimmed);
+    if (!plain) return null;
+    return { subreddit: plain, sortFromUrl: '', timeFromUrl: '' };
+  }
+
+  function buildSubredditJsonUrl({ subreddit, sort = 'hot', time = 'month', after = '', limit = 100 }) {
+    const cleanSub = normalizeSubredditToken(subreddit);
+    if (!cleanSub) return '';
+    const safeSort = VALID_SORTS.has(sort) ? sort : 'hot';
+    const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 100));
+
+    const url = new URL(`https://www.reddit.com/r/${cleanSub}/${safeSort}.json`);
+    url.searchParams.set('raw_json', '1');
+    url.searchParams.set('limit', String(safeLimit));
+    if (safeSort === 'top') {
+      url.searchParams.set('t', VALID_TIMES.has(time) ? time : 'month');
+    }
+    if (typeof after === 'string' && after.trim()) {
+      url.searchParams.set('after', after.trim());
+    }
+    return url.toString();
+  }
+
+  function getBasename(filePath) {
+    if (typeof filePath !== 'string') return '';
+    const normalized = filePath.replace(/\\/g, '/');
+    const parts = normalized.split('/');
+    return parts[parts.length - 1] || '';
+  }
+
+  function normalizeFilenameKey(filePath) {
+    return getBasename(filePath).trim().toLowerCase();
+  }
+
+  function normalizeUrlKey(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'i.redd.it' || host === 'v.redd.it') {
+        return `${host}${parsed.pathname.toLowerCase()}`;
+      }
+      return `${host}${parsed.pathname.toLowerCase()}${parsed.search}`;
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Extract Reddit post ID and optional 0-based gallery index from Reddrop-formatted filenames:
+   *   "Subreddit - Title (abc123).jpg"      -> { postId: 'abc123', index: null }
+   *   "Subreddit - Title (abc123)_03.png"   -> { postId: 'abc123', index: 2 }
+   *   "Subreddit - Title (abc123) (1).jpg"  -> { postId: 'abc123', index: null }
+   */
+  function extractPostIdAndIndexFromFilename(filePath) {
+    const base = getBasename(filePath);
+    if (!base) return null;
+
+    // Strip extension
+    const stem = base.replace(/\.[a-zA-Z0-9]{2,5}$/, '');
+
+    // Strip Chrome uniquify suffix like " (1)" at the very end when it follows a post ID or gallery index
+    const withoutDup = stem.replace(/\s+\(\d+\)$/, '');
+
+    // Match trailing " (<postId>)_<index>" or " (<postId>)"
+    const match = withoutDup.match(/\(([a-z0-9]{4,12})\)(?:_(\d{1,4}))?$/i);
+    if (!match) return null;
+
+    const postId = match[1].toLowerCase();
+    const index = match[2] !== undefined ? Math.max(0, Number.parseInt(match[2], 10) - 1) : null;
+    return { postId, index };
+  }
+
+  function extractPostIdFromFilename(filePath) {
+    const parsed = extractPostIdAndIndexFromFilename(filePath);
+    return parsed ? parsed.postId : '';
+  }
+
+  function buildDedupeIndex({
+    folderEntries = [],
+    downloadItems = [],
+    ledgerIds = [],
+    includeLedger = false
+  } = {}) {
+    const postIds = new Set();
+    const singlePostIds = new Set();
+    const galleryItemKeys = new Set();
+    const basenames = new Set();
+    const urlKeys = new Set();
+
+    let folderFiles = 0;
+    let existingDownloads = 0;
+    let ledgerCount = 0;
+
+    const ingestPath = (filePath) => {
+      const key = normalizeFilenameKey(filePath);
+      if (!key) return;
+      basenames.add(key);
+
+      const parsed = extractPostIdAndIndexFromFilename(filePath);
+      if (!parsed) return;
+      postIds.add(parsed.postId);
+      if (parsed.index === null) {
+        singlePostIds.add(parsed.postId);
+      } else {
+        galleryItemKeys.add(`${parsed.postId}:${parsed.index}`);
+      }
+    };
+
+    for (const entry of folderEntries) {
+      const rel = typeof entry === 'string' ? entry : (entry?.path || entry?.name || '');
+      if (!rel) continue;
+      folderFiles += 1;
+      ingestPath(rel);
+    }
+
+    for (const dl of downloadItems) {
+      if (!dl || typeof dl !== 'object') continue;
+      if (dl.exists === false) continue;
+      if (dl.state && dl.state !== 'complete') continue;
+      existingDownloads += 1;
+      if (dl.filename) ingestPath(dl.filename);
+      for (const candidateUrl of [dl.url, dl.finalUrl]) {
+        const uk = normalizeUrlKey(candidateUrl);
+        if (uk) urlKeys.add(uk);
+      }
+    }
+
+    if (includeLedger && Array.isArray(ledgerIds)) {
+      for (const rawId of ledgerIds) {
+        const clean = typeof rawId === 'string' ? rawId.trim().replace(/^t3_/i, '').toLowerCase() : '';
+        if (!clean) continue;
+        ledgerCount += 1;
+        postIds.add(clean);
+        singlePostIds.add(clean);
+      }
+    }
+
+    return {
+      postIds,
+      singlePostIds,
+      galleryItemKeys,
+      basenames,
+      urlKeys,
+      counts: {
+        folderFiles,
+        existingDownloads,
+        ledgerIds: ledgerCount,
+        uniquePostIds: postIds.size
+      }
+    };
+  }
+
+  function recordItemInIndex(index, postId, itemIndex, total, filename, urls = []) {
+    if (!index) return;
+    const cleanId = typeof postId === 'string' ? postId.trim().replace(/^t3_/i, '').toLowerCase() : '';
+    if (cleanId) {
+      index.postIds.add(cleanId);
+      if (total <= 1) {
+        index.singlePostIds.add(cleanId);
+      } else {
+        index.galleryItemKeys.add(`${cleanId}:${itemIndex}`);
+      }
+    }
+    if (filename) {
+      index.basenames.add(normalizeFilenameKey(filename));
+    }
+    for (const url of urls) {
+      const uk = normalizeUrlKey(url);
+      if (uk) index.urlKeys.add(uk);
+    }
+  }
+
+  function isItemDuplicate(postId, itemIndex, total, item, index) {
+    if (!index) return false;
+    const cleanId = typeof postId === 'string' ? postId.trim().replace(/^t3_/i, '').toLowerCase() : '';
+
+    if (cleanId) {
+      if (total <= 1 && index.singlePostIds.has(cleanId)) {
+        return true;
+      }
+      if (total > 1 && index.galleryItemKeys.has(`${cleanId}:${itemIndex}`)) {
+        return true;
+      }
+      // If ledger-only mode marked the entire post saved as singlePostIds, respect it.
+      if (total > 1 && index.singlePostIds.has(cleanId) && index.galleryItemKeys.size === 0) {
+        return true;
+      }
+    }
+
+    const candidates = Array.isArray(item?.candidates) ? item.candidates : [];
+    for (const url of candidates) {
+      const uk = normalizeUrlKey(url);
+      if (uk && index.urlKeys.has(uk)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  function filterDuplicateItems({ postId, items, index }) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { action: 'skip-all', itemsToDownload: [], skippedCount: 0, reason: 'No media items' };
+    }
+    if (!index) {
+      return {
+        action: 'download',
+        itemsToDownload: items.map((item, idx) => ({
+          ...item,
+          originalIndex: idx,
+          originalTotal: items.length
+        })),
+        skippedCount: 0,
+        reason: ''
+      };
+    }
+
+    const total = items.length;
+    const itemsToDownload = [];
+    let skippedCount = 0;
+
+    for (let i = 0; i < total; i += 1) {
+      const item = items[i];
+      if (isItemDuplicate(postId, i, total, item, index)) {
+        skippedCount += 1;
+      } else {
+        itemsToDownload.push({
+          ...item,
+          originalIndex: i,
+          originalTotal: total
+        });
+      }
+    }
+
+    if (itemsToDownload.length === 0) {
+      return {
+        action: 'skip-all',
+        itemsToDownload: [],
+        skippedCount,
+        reason: total > 1 ? 'All gallery items already saved' : 'Already exists on disk'
+      };
+    }
+
+    return {
+      action: skippedCount > 0 ? 'skip-partial' : 'download',
+      itemsToDownload,
+      skippedCount,
+      reason: skippedCount > 0 ? `${skippedCount} of ${total} already saved` : ''
+    };
+  }
+
+  function classifyPostMedia(rawPost, items) {
+    if (!Array.isArray(items) || items.length === 0) return 'none';
+    if (rawPost?.is_gallery || items.length > 1) return 'gallery';
+    const first = items[0];
+    if (first.isAnimated) return 'gif';
+    if (first.kind === 'video') return 'video';
+    return 'image';
+  }
+
+  function matchesMediaFilters(rawPost, items, filters = {}) {
+    const kind = classifyPostMedia(rawPost, items);
+    if (kind === 'none') return false;
+    if (kind === 'gallery') return filters.galleries !== false;
+    if (kind === 'gif') return filters.gifs !== false;
+    if (kind === 'video') return filters.videos !== false;
+    return filters.images !== false;
+  }
+
+  const api = {
+    VALID_SORTS,
+    VALID_TIMES,
+    normalizeSubredditToken,
+    parseSubredditInput,
+    buildSubredditJsonUrl,
+    getBasename,
+    normalizeFilenameKey,
+    normalizeUrlKey,
+    extractPostIdAndIndexFromFilename,
+    extractPostIdFromFilename,
+    buildDedupeIndex,
+    recordItemInIndex,
+    isItemDuplicate,
+    filterDuplicateItems,
+    classifyPostMedia,
+    matchesMediaFilters
+  };
+
+  globalScope.ReddropDedupe = api;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : self);

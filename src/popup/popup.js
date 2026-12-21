@@ -19,6 +19,7 @@ async function init() {
   const optFullGallery = document.getElementById('optFullGallery');
   const optOrganize = document.getElementById('optOrganize');
   const openFolderBtn = document.getElementById('openFolderBtn');
+  const openDashboardBtn = document.getElementById('openDashboardBtn');
 
   let currentCount = 0;
 
@@ -60,6 +61,16 @@ async function init() {
 
   optOrganize.addEventListener('change', async () => {
     await persistSetting('organizeBySubreddit', optOrganize.checked);
+  });
+
+  openDashboardBtn.addEventListener('click', async () => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      try {
+        await chrome.runtime.sendMessage({ type: 'REDDROP_OPEN_DASHBOARD' });
+      } catch {
+        // Ignore if popup closes immediately.
+      }
+    }
   });
 
   openFolderBtn.addEventListener('click', async () => {

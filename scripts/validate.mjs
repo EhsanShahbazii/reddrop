@@ -39,8 +39,13 @@ const requiredFiles = [
   manifest.background.service_worker,
   'src/offscreen/offscreen.html',
   'src/offscreen/offscreen.js',
+  'src/dashboard/dashboard.html',
+  'src/dashboard/dashboard.css',
+  'src/dashboard/dashboard.js',
   'src/lib/media-resolver.js',
-  'src/lib/mp4-remuxer.js'
+  'src/lib/mp4-remuxer.js',
+  'src/lib/dedupe.js',
+  'src/lib/handle-store.js'
 ];
 for (const cs of manifest.content_scripts) {
   requiredFiles.push(...cs.js, ...(cs.css || []));
@@ -59,7 +64,7 @@ for (const [sizeStr, relPath] of Object.entries(manifest.icons)) {
   }
 }
 
-const htmlFiles = ['src/popup/popup.html', 'src/offscreen/offscreen.html'];
+const htmlFiles = ['src/popup/popup.html', 'src/offscreen/offscreen.html', 'src/dashboard/dashboard.html'];
 for (const rel of htmlFiles) {
   const html = fs.readFileSync(path.join(ROOT, rel), 'utf8');
   if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(html)) fail(`Inline <script> found in ${rel}`);
@@ -69,10 +74,13 @@ for (const rel of htmlFiles) {
 const jsFiles = [
   'src/lib/media-resolver.js',
   'src/lib/mp4-remuxer.js',
+  'src/lib/dedupe.js',
+  'src/lib/handle-store.js',
   'src/offscreen/offscreen.js',
   'src/background/service-worker.js',
   'src/content/content.js',
   'src/popup/popup.js',
+  'src/dashboard/dashboard.js',
   'scripts/validate.mjs',
   'scripts/package.mjs'
 ];
@@ -101,7 +109,12 @@ const checkTextFiles = [
   'src/background/service-worker.js',
   'src/lib/media-resolver.js',
   'src/lib/mp4-remuxer.js',
-  'src/offscreen/offscreen.js'
+  'src/lib/dedupe.js',
+  'src/lib/handle-store.js',
+  'src/offscreen/offscreen.js',
+  'src/dashboard/dashboard.html',
+  'src/dashboard/dashboard.css',
+  'src/dashboard/dashboard.js'
 ];
 for (const rel of checkTextFiles) {
   const abs = path.join(ROOT, rel);

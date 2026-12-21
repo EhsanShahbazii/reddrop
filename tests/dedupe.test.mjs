@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const Dedupe = require('../src/lib/dedupe.js');
+
+test('parseSubredditInput accepts Reddit URLs, r/ paths, and plain names while rejecting unsafe inputs', () => {
+  assert.deepEqual(Dedupe.parseSubredditInput('https://www.reddit.com/r/photography/'), {
+    subreddit: 'photography',
+    sortFromUrl: '',
+    timeFromUrl: ''
+  });
+  assert.deepEqual(Dedupe.parseSubredditInput('https://old.reddit.com/r/earthporn/top/?t=year'), {
+    subreddit: 'earthporn',
+    sortFromUrl: 'top',
+    timeFromUrl: 'year'
+  });
+  assert.deepEqual(Dedupe.parseSubredditInput('r/photography/new'), {
+    subreddit: 'photography',
+    sortFromUrl: 'new',
+    timeFromUrl: ''
+  });
+  assert.deepEqual(Dedupe.parseSubredditInput('photography'), {
+    subreddit: 'photography',
+    sortFromUrl: '',
+    timeFromUrl: ''
+  });
+
+  assert.equal(Dedupe.parseSubredditInput('https://evil.example.com/r/photography/'), null);
+  assert.equal(Dedupe.parseSubredditInput('https://www.reddit.com/user/someone/'), null);
+  assert.equal(Dedupe.parseSubredditInput('a'), null);
+  assert.equal(Dedupe.parseSubredditInput('bad/name/extra'), null);
+});
+
+test('buildSubredditJsonUrl constructs paginated raw_json=1 URLs', () => {
+  assert.equal(
+    Dedupe.buildSubredditJsonUrl({ subreddit: 'photography', sort: 'top', time: 'week', after: 't3_abc', limit: 100 }),
+    'https://www.reddit.com/r/photography/top.json?raw_json=1&limit=100&t=week&after=t3_abc'
+  );
+  assert.equal(
+    Dedupe.buildSubredditJsonUrl({ subreddit: 'photography', sort: 'new', limit: 50 }),
+    'https://www.reddit.com/r/photography/new.json?raw_json=1&limit=50'
+  );
+});
+
+test('extractPostIdAndIndexFromFilename parses single, gallery, and Chrome-uniquified filenames', () => {
+  assert.deepEqual(
+    Dedupe.extractPostIdAndIndexFromFilename('/Users/me/Downloads/Reddrop/photography - Hello (1abc23).jpg'),
+    { postId: '1abc23', index: null }
+  );
+  assert.deepEqual(
+    Dedupe.extractPostIdAndIndexFromFilename('C:\\Users\\me\\Downloads\\Reddrop\\art - Sunset (z9y8x7)_04.png'),
+    { postId: 'z9y8x7', index: 3 }
+  );
+  assert.deepEqual(
+    Dedupe.extractPostIdAndIndexFromFilename('photography - Photo (abc123) (1).jpg'),
+    { postId: 'abc123', index: null }
+  );
+  assert.equal(Dedupe.extractPostIdAndIndexFromFilename('random_photo.jpg'), null);
+});
+
+test('buildDedupeIndex and filterDuplicateItems skip existing folder/download files and ignore deleted Chrome downloads', () => {
+  const index = Dedupe.buildDedupeIndex({
+    folderEntries: [
+      { path: 'photography/photography - Old photo (postA).jpg' },
+      { path: 'photography/photography - Gallery (galB)_01.png' },
+      { path: 'photography/photography - Gallery (galB)_02.png' }
+    ],
+    downloadItems: [
+      {
+        filename: '/Users/me/Downloads/Reddrop/renamed-by-user.jpg',
+        url: 'https://i.redd.it/renamedUrl.jpg',
+        state: 'complete',
+        exists: true
+      },
+      {
+        // Deleted from disk -> MUST NOT block re-download when includeLedger is false
+        filename: '/Users/me/Downloads/Reddrop/deleted (del123).jpg',
+        url: 'https://i.redd.it/deleted.jpg',
+        state: 'complete',
+        exists: false
+      }
+    ],
+    ledgerIds: ['ledgerOnly1'],
+    includeLedger: false
+  });
+
+  // Single post already in folder
+  assert.equal(
+    Dedupe.filterDuplicateItems({
+      postId: 'postA',
+      items: [{ kind: 'image', candidates: ['https://i.redd.it/new.jpg'] }],
+      index
+    }).action,
+    'skip-all'
+  );
+
+  // Deleted post allowed again when includeLedger is false
+  assert.equal(
+    Dedupe.filterDuplicateItems({
+      postId: 'del123',
+      items: [{ kind: 'image', candidates: ['https://i.redd.it/deleted.jpg'] }],
+      index
+    }).action,
+    'download'
+  );
+
+  // Renamed existing file caught via URL key
+  assert.equal(
+    Dedupe.filterDuplicateItems({
+      postId: 'differentId',
+      items: [{ kind: 'image', candidates: ['https://i.redd.it/renamedUrl.jpg'] }],
+      index
+    }).action,
+    'skip-all'
+  );
+
+  // Partial gallery skips _01 and _02, keeps _03 and _04 with exact originalIndex / originalTotal!
+  const galRes = Dedupe.filterDuplicateItems({
+    postId: 'galB',
+    items: [
+      { kind: 'image', candidates: ['https://i.redd.it/g1.png'] },
+      { kind: 'image', candidates: ['https://i.redd.it/g2.png'] },
+      { kind: 'image', candidates: ['https://i.redd.it/g3.png'] },
+      { kind: 'image', candidates: ['https://i.redd.it/g4.png'] }
+    ],
+    index
+  });
+  assert.equal(galRes.action, 'skip-partial');
+  assert.equal(galRes.skippedCount, 2);
+  assert.equal(galRes.itemsToDownload.length, 2);
+  assert.equal(galRes.itemsToDownload[0].originalIndex, 2);
+  assert.equal(galRes.itemsToDownload[0].originalTotal, 4);
+  assert.equal(galRes.itemsToDownload[1].originalIndex, 3);
+  assert.equal(galRes.itemsToDownload[1].originalTotal, 4);
+
+  // Recording downloaded item prevents duplicate on overlapping next page
+  Dedupe.recordItemInIndex(index, 'fresh9', 0, 1, '', ['https://i.redd.it/fresh9.jpg']);
+  assert.equal(
+    Dedupe.filterDuplicateItems({
+      postId: 'fresh9',
+      items: [{ kind: 'image', candidates: ['https://i.redd.it/fresh9.jpg'] }],
+      index
+    }).action,
+    'skip-all'
+  );
+});
+
+test('matchesMediaFilters classifies images, galleries, videos, and GIFs accurately', () => {
+  const imgItems = [{ kind: 'image', isAnimated: false }];
+  const galItems = [{ kind: 'image', isAnimated: false }, { kind: 'image', isAnimated: false }];
+  const vidItems = [{ kind: 'video', isAnimated: false }];
+  const gifItems = [{ kind: 'video', isAnimated: true }];
+
+  assert.equal(Dedupe.classifyPostMedia({}, imgItems), 'image');
+  assert.equal(Dedupe.classifyPostMedia({ is_gallery: true }, galItems), 'gallery');
+  assert.equal(Dedupe.classifyPostMedia({}, vidItems), 'video');
+  assert.equal(Dedupe.classifyPostMedia({}, gifItems), 'gif');
+
+  const onlyVideos = { images: false, galleries: false, videos: true, gifs: false };
+  assert.equal(Dedupe.matchesMediaFilters({}, imgItems, onlyVideos), false);
+  assert.equal(Dedupe.matchesMediaFilters({}, galItems, onlyVideos), false);
+  assert.equal(Dedupe.matchesMediaFilters({}, vidItems, onlyVideos), true);
+  assert.equal(Dedupe.matchesMediaFilters({}, gifItems, onlyVideos), false);
+
+  const onlyGifs = { images: false, galleries: false, videos: false, gifs: true };
+  assert.equal(Dedupe.matchesMediaFilters({}, gifItems, onlyGifs), true);
+  assert.equal(Dedupe.matchesMediaFilters({}, vidItems, onlyGifs), false);
+});

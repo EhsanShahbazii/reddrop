@@ -28,6 +28,8 @@ Reddit feeds compress images into downscaled `preview.redd.it` thumbnails and sp
 - **Full gallery support** — Lazily resolves `gallery_data` and `media_metadata` in exact slide order, including mixed image, animated GIF, and video galleries.
 - **Videos with audio (no backend, no WASM)** — Includes a pure JavaScript ISO BMFF MP4 remuxer that parses DASH/CMAF manifests and merges H.264 video + AAC audio directly into a standard progressive `.mp4` that plays everywhere (QuickTime, iOS Photos, Android, Windows, VLC, Telegram).
 - **Multi-post batch selection** — Pick multiple image, gallery, and video posts using the circular toggle beside **Save**, then click **Download All** in the floating action bar.
+- **Bulk subreddit dashboard** — Open the full dashboard tab, paste any subreddit URL (e.g., `https://www.reddit.com/r/photography/`), pick the post count and media types (images, galleries, videos, GIFs), and download cleanly with pause/resume/stop controls.
+- **Folder-aware duplicate protection** — Automatically checks existing Chrome downloads and an optional linked local folder (recursively across all subfolders via the File System Access API) to skip duplicate posts and even individual already-saved gallery slides without overwriting or re-downloading.
 - **Crossposts & inline media** — Recursively unwraps `crosspost_parent_list`, extracts inline self-post images, converts `i.imgur.com/*.gifv` to `.gif`, and supports direct external image links.
 - **Native-feeling UI** — Sits cleanly inside both modern Reddit (`www.reddit.com` / `sh.reddit.com` open Shadow DOM) and Classic Reddit (`old.reddit.com`), adapting automatically to light and dark modes.
 - **Private & zero-tracking** — Zero cookies read, zero analytics, zero external servers, zero inline scripts.
@@ -39,6 +41,10 @@ Reddit feeds compress images into downscaled `preview.redd.it` thumbnails and sp
 | Feed Controls & Batch Bar | Extension Popup |
 | :---: | :---: |
 | <img src="assets/screenshot-feed.png" alt="Reddrop Save and Select buttons with floating batch download bar" width="460"> | <img src="assets/screenshot-popup.png" alt="Reddrop popup interface" width="260"> |
+
+<p align="center">
+  <img src="assets/screenshot-dashboard.png" alt="Reddrop Bulk Subreddit Dashboard" width="100%">
+</p>
 
 *Buttons only appear on posts with downloadable media. Text-only and promoted posts stay completely clean.*
 
@@ -80,6 +86,13 @@ Then load the repository root directly via `chrome://extensions` → **Load unpa
 2. Use the floating bottom bar to click **Download All** (or **Clear** to reset).
 3. Progress updates live; if any individual post fails, only the failed posts remain selected for one-click retry.
 
+### Bulk Subreddit Dashboard
+1. Click the **Reddrop** toolbar icon and choose **Open Bulk Dashboard**.
+2. Paste a subreddit URL or name (such as `https://www.reddit.com/r/photography/` or `r/earthporn`).
+3. Choose the **Sort** order, target **Posts to Download** (`1–500`), and toggle the **Media Types** you want (**Images**, **Galleries**, **Videos**, **GIFs**).
+4. *(Recommended)* Click **Link Folder** once and select `Downloads/Reddrop` so Reddrop can scan all existing subfolders recursively and skip any files already on disk (even manually copied files). Chrome's existing download history (`exists: true`) is also checked automatically even without linking a folder.
+5. Click **Start Bulk Download** and track progress live — partial galleries download only the missing slides with their original numbering preserved.
+
 ### Popup Settings
 - **Show “Save” label** — Toggle between pill label (`Save`) and compact icon-only button.
 - **Save full galleries** — Save every slide in multi-media posts or only the currently visible slide.
@@ -99,6 +112,10 @@ src/
   lib/
     media-resolver.js         URL normalization, JSON/gallery/crosspost/DASH parser
     mp4-remuxer.js            Pure-JS ISO BMFF MP4 remuxer (fMP4 + progressive)
+    dedupe.js                 Subreddit parser, media filters, and 3-layer deduplication
+    handle-store.js           IndexedDB persistence for linked directory handles
+  dashboard/
+    dashboard.html / .css / .js  Full bulk subreddit downloader & duplicate scanner tab
   background/
     service-worker.js         Candidate probing, downloads, offscreen orchestration
   offscreen/

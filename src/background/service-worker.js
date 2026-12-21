@@ -10,7 +10,7 @@ const DEFAULT_SETTINGS = {
   saveFullGallery: true
 };
 
-const MAX_SAVED_IDS = 500;
+const MAX_SAVED_IDS = 5000;
 const DOWNLOAD_GAP_MS = 140;
 const PROBE_TIMEOUT_MS = 8000;
 const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
@@ -336,15 +336,18 @@ async function handleSavePost(message, sender) {
     });
 
     try {
+      const fileIndex = typeof item?.originalIndex === 'number' ? item.originalIndex : i;
+      const fileTotal = typeof item?.originalTotal === 'number' ? item.originalTotal : total;
+
       if (item?.kind === 'video') {
-        const videoOut = await downloadVideoItem(item, post, i, total, settings);
+        const videoOut = await downloadVideoItem(item, post, fileIndex, fileTotal, settings);
         if (videoOut.mutedFallback) videoMutedFallback = true;
         saved += 1;
       } else {
         const resolved = await pickBestReachableCandidate(item?.candidates || [], item?.extHint || 'jpg');
         if (!resolved) {
           failed += 1;
-          errors.push(`Item ${i + 1}: no reachable URL`);
+          errors.push(`Item ${fileIndex + 1}: no reachable URL`);
           continue;
         }
 
@@ -352,8 +355,8 @@ async function handleSavePost(message, sender) {
           subreddit: post.subreddit || 'reddit',
           title: post.title || '',
           postId: post.id || '',
-          index: i,
-          total,
+          index: fileIndex,
+          total: fileTotal,
           ext: resolved.ext,
           organizeBySubreddit: settings.organizeBySubreddit
         });
@@ -417,6 +420,41 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || 'Unable to open folder.' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REDDROP_CHECK_DOWNLOADS') {
+    (async () => {
+      try {
+        const items = await chrome.downloads.search({
+          state: 'complete',
+          exists: true,
+          limit: 0
+        });
+        const compact = items.map((d) => ({
+          filename: d.filename || '',
+          url: d.url || '',
+          finalUrl: d.finalUrl || '',
+          state: d.state || 'complete',
+          exists: d.exists !== false
+        }));
+        sendResponse({ ok: true, items: compact });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Unable to query downloads.', items: [] });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REDDROP_OPEN_DASHBOARD') {
+    (async () => {
+      try {
+        await chrome.tabs.create({ url: chrome.runtime.getURL('src/dashboard/dashboard.html') });
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Unable to open dashboard.' });
       }
     })();
     return true;

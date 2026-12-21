@@ -41,7 +41,7 @@ test('manifest.json is valid Manifest V3 with minimal permissions and real PNG i
 });
 
 test('HTML and JS files obey MV3 CSP (no inline scripts/handlers, no .then() chains)', () => {
-  for (const rel of ['src/popup/popup.html', 'src/offscreen/offscreen.html']) {
+  for (const rel of ['src/popup/popup.html', 'src/offscreen/offscreen.html', 'src/dashboard/dashboard.html']) {
     const html = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
     assert.equal(/\son[a-z]+\s*=/i.test(html), false);
@@ -50,10 +50,13 @@ test('HTML and JS files obey MV3 CSP (no inline scripts/handlers, no .then() cha
   const jsFiles = [
     'src/lib/media-resolver.js',
     'src/lib/mp4-remuxer.js',
+    'src/lib/dedupe.js',
+    'src/lib/handle-store.js',
     'src/offscreen/offscreen.js',
     'src/background/service-worker.js',
     'src/content/content.js',
-    'src/popup/popup.js'
+    'src/popup/popup.js',
+    'src/dashboard/dashboard.js'
   ];
   for (const rel of jsFiles) {
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -281,4 +284,90 @@ test('service worker parses DASHPlaylist.mpd and merges video + audio via offscr
   assert.equal(downloads[0].url, 'blob:chrome-extension://test/muxed-1');
   assert.equal(downloads[0].filename, 'Reddrop/nature - Coastal Waves (vid99).mp4');
   assert.equal(offscreenMessages.some((m) => m.type === 'REDDROP_OFFSCREEN_REVOKE'), true);
+});
+
+test('service worker supports REDDROP_CHECK_DOWNLOADS, REDDROP_OPEN_DASHBOARD, and partial gallery originalIndex', async () => {
+  const store = {
+    organizeBySubreddit: true,
+    showButtonLabel: true,
+    saveFullGallery: true,
+    savedCount: 0,
+    savedPostIds: []
+  };
+  const downloads = [];
+  const createdTabs = [];
+  let messageListener = null;
+
+  const mockChrome = {
+    runtime: {
+      getURL: (p) => `chrome-extension://test/${p}`,
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(fn) { messageListener = fn; } }
+    },
+    storage: {
+      local: {
+        async get(defaults) { return { ...defaults, ...store }; },
+        async set(obj) { Object.assign(store, obj); }
+      }
+    },
+    tabs: {
+      async create(opts) { createdTabs.push(opts); },
+      async sendMessage() {}
+    },
+    downloads: {
+      async search() {
+        return [{ filename: '/tmp/Reddrop/Sub/a (id1).jpg', url: 'https://i.redd.it/id1.jpg', state: 'complete', exists: true }];
+      },
+      async download(opts) {
+        downloads.push(opts);
+        return downloads.length;
+      }
+    }
+  };
+
+  const sandbox = {
+    console, URL, Headers, AbortController, setTimeout, clearTimeout,
+    chrome: mockChrome,
+    fetch: async () => ({ ok: true, status: 200, headers: new Headers({ 'content-type': 'image/jpeg' }) }),
+    globalThis: null,
+    self: null,
+    importScripts(scriptPath) {
+      const abs = path.join(ROOT, scriptPath.replace(/^\//, ''));
+      vm.runInContext(fs.readFileSync(abs, 'utf8'), context, { filename: abs });
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8'), context);
+
+  const checkRes = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_CHECK_DOWNLOADS' }, {}, resolve);
+  });
+  assert.equal(checkRes.ok, true);
+  assert.equal(checkRes.items.length, 1);
+
+  const openRes = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_OPEN_DASHBOARD' }, {}, resolve);
+  });
+  assert.equal(openRes.ok, true);
+  assert.equal(createdTabs[0].url, 'chrome-extension://test/src/dashboard/dashboard.html');
+
+  const partialRes = await new Promise((resolve) => {
+    messageListener(
+      {
+        type: 'REDDROP_SAVE_POST',
+        post: { id: 'gal9', title: 'Trip', subreddit: 'pics' },
+        images: [
+          { candidates: ['https://i.redd.it/s3.jpg'], extHint: 'jpg', originalIndex: 2, originalTotal: 4 },
+          { candidates: ['https://i.redd.it/s4.jpg'], extHint: 'jpg', originalIndex: 3, originalTotal: 4 }
+        ]
+      },
+      { tab: { id: 1 } },
+      resolve
+    );
+  });
+  assert.equal(partialRes.ok, true);
+  assert.equal(downloads[0].filename, 'Reddrop/pics/pics - Trip (gal9)_03.jpg');
+  assert.equal(downloads[1].filename, 'Reddrop/pics/pics - Trip (gal9)_04.jpg');
 });
