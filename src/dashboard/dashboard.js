@@ -28,6 +28,7 @@ const runtime = {
   abortController: null,
   linkedHandle: null,
   folderEntries: [],
+  lastSubreddit: '',
   stats: { saved: 0, skipped: 0, filtered: 0, failed: 0 }
 };
 
@@ -227,14 +228,29 @@ async function fetchListingPage(url, signal) {
   let attempt = 0;
   while (attempt < 2) {
     attempt += 1;
-    const res = await fetch(url, {
-      credentials: 'include',
-      headers: { Accept: 'application/json' },
-      signal
-    });
 
-    if (res.status === 429 && attempt < 2) {
-      const retryHeader = Number.parseInt(res.headers.get('retry-after') || '6', 10);
+    let resPayload = null;
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      resPayload = await chrome.runtime.sendMessage({
+        type: 'REDDROP_FETCH_LISTING',
+        url
+      });
+    } else {
+      const res = await fetch(url, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+        signal
+      });
+      resPayload = {
+        ok: res.ok,
+        status: res.status,
+        retryAfter: res.headers.get('retry-after') || '',
+        data: res.ok ? await res.json() : null
+      };
+    }
+
+    if (resPayload?.status === 429 && attempt < 2) {
+      const retryHeader = Number.parseInt(resPayload.retryAfter || '6', 10);
       const waitSec = Math.min(30, Math.max(3, Number.isFinite(retryHeader) ? retryHeader : 6));
       for (let s = waitSec; s > 0 && !signal.aborted; s -= 1) {
         $('statusLine').textContent = `Rate limited by Reddit — retrying in ${s}s…`;
@@ -243,12 +259,25 @@ async function fetchListingPage(url, signal) {
       continue;
     }
 
-    if (!res.ok) {
-      throw new Error(`Reddit returned HTTP ${res.status}`);
+    if (!resPayload?.ok) {
+      const err = new Error(`Reddit returned HTTP ${resPayload?.status || 'error'}`);
+      err.status = resPayload?.status || 0;
+      err.hasRedditTab = Boolean(resPayload?.hasRedditTab);
+      throw err;
     }
-    return await res.json();
+
+    return resPayload.data;
   }
   throw new Error('Reddit request failed after retry');
+}
+
+function syncSortSegmented(sortVal) {
+  const safeSort = ['hot', 'new', 'top', 'rising'].includes(sortVal) ? sortVal : 'hot';
+  $('sortSelect').value = safeSort;
+  $('timeField').hidden = safeSort !== 'top';
+  for (const btn of document.querySelectorAll('.seg-btn[data-sort]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.sort === safeSort ? 'true' : 'false');
+  }
 }
 
 function setRunningControls(isRunning) {
@@ -281,10 +310,11 @@ async function startBulkDownload() {
   }
 
   hint.classList.remove('error');
-  if (parsed.sortFromUrl) $('sortSelect').value = parsed.sortFromUrl;
+  $('accessBanner').hidden = true;
+  runtime.lastSubreddit = parsed.subreddit;
+  if (parsed.sortFromUrl) syncSortSegmented(parsed.sortFromUrl);
   if (parsed.timeFromUrl) {
     $('timeSelect').value = parsed.timeFromUrl;
-    $('timeField').hidden = $('sortSelect').value !== 'top';
   }
   hint.textContent = `Target: r/${parsed.subreddit}`;
 
@@ -495,12 +525,23 @@ async function startBulkDownload() {
     }
   } catch (err) {
     setRunBadge('error', 'Error');
+    if (err?.status === 403) {
+      const banner = $('accessBanner');
+      const bannerText = $('accessBannerText');
+      banner.hidden = false;
+      bannerText.textContent = err.hasRedditTab
+        ? 'Your open Reddit tab returned 403. Make sure you are signed in (or confirmed 18+ for NSFW subreddits) and refresh the Reddit tab, then try again.'
+        : 'Reddit blocks direct JSON requests without a browser tab session. Click Open Reddit Tab, wait for the page to load (confirm 18+ if asked), then click Start Bulk Download again.';
+      $('openRedditTabBtn').textContent = `Open r/${parsed.subreddit}`;
+    }
     setProgress(runtime.stats.saved, targetCount, err?.message || 'Failed to fetch subreddit.');
     appendLog({
       kind: 'error',
       title: `r/${parsed.subreddit}`,
       permalink: `/r/${parsed.subreddit}/`,
-      detail: err?.message || 'Network or access error',
+      detail: err?.status === 403
+        ? 'HTTP 403 — open this subreddit in a Reddit tab & retry'
+        : (err?.message || 'Network or access error'),
       mediaType: 'LIST'
     });
   } finally {
@@ -530,7 +571,7 @@ async function init() {
     $('optOrganizeSub').checked = Boolean(stored.organizeBySubreddit);
   }
 
-  $('timeField').hidden = $('sortSelect').value !== 'top';
+  syncSortSegmented($('sortSelect').value);
   $('progressText').textContent = `0 / ${$('limitInput').value}`;
 
   // Restore saved folder handle if available
@@ -545,9 +586,30 @@ async function init() {
   }
 
   // Event bindings
+  for (const seg of document.querySelectorAll('.seg-btn[data-sort]')) {
+    seg.addEventListener('click', () => {
+      if (runtime.running) return;
+      syncSortSegmented(seg.dataset.sort);
+      savePrefs();
+    });
+  }
+
   $('sortSelect').addEventListener('change', () => {
-    $('timeField').hidden = $('sortSelect').value !== 'top';
+    syncSortSegmented($('sortSelect').value);
     savePrefs();
+  });
+
+  $('openRedditTabBtn').addEventListener('click', async () => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      try {
+        await chrome.runtime.sendMessage({
+          type: 'REDDROP_OPEN_REDDIT_TAB',
+          subreddit: runtime.lastSubreddit || Dedupe.parseSubredditInput($('subredditInput').value)?.subreddit || ''
+        });
+      } catch {
+        // Ignore.
+      }
+    }
   });
 
   $('limitInput').addEventListener('input', () => {

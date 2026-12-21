@@ -1,0 +1,258 @@
+/*
+ * Reddrop Liquid Glass Design System
+ * Optical tokens and translucent layering inspired by Apple's Liquid Glass
+ * and 0kzh/glisse (https://github.com/0kzh/glisse, MIT License).
+ */
+
+:where(:root, [data-theme="light"]) {
+  color-scheme: light dark;
+
+  --lg-foreground: rgb(0 0 0 / 0.88);
+  --lg-muted: rgb(60 60 67 / 0.62);
+  --lg-glass: rgb(255 255 255 / 0.58);
+  --lg-sidebar-glass: rgb(232 233 238 / 0.58);
+  --lg-glass-active: rgb(236 236 240 / 0.82);
+  --lg-glass-clear: rgb(255 255 255 / 0.24);
+  --lg-glass-clear-active: rgb(255 255 255 / 0.44);
+  --lg-field-glass: rgb(255 255 255 / 0.52);
+  --lg-field-glass-active: rgb(255 255 255 / 0.78);
+  --lg-field-saturate: 1.95;
+  --lg-field-gain: 1;
+  --lg-field-shine: 0.55;
+  --lg-field-outline: rgb(0 0 0 / 0.07);
+  --lg-field-shade: rgb(0 0 0 / 0.06);
+  --lg-edge: rgb(0 0 0 / 0.08);
+  --lg-drop: rgb(0 0 0 / 0.07);
+  --lg-shadow: rgb(20 22 36 / 0.14);
+  --lg-separator: rgb(60 60 67 / 0.14);
+  --lg-hover: rgb(0 0 0 / 0.045);
+  --lg-segment-track: rgb(118 118 128 / 0.14);
+  --lg-segment-thumb: rgb(255 255 255 / 0.96);
+  --lg-segment-shadow: rgb(0 0 0 / 0.12);
+  --lg-track: rgb(120 120 128 / 0.26);
+  --lg-on: #34c759;
+  --lg-fill: #ff4500;
+  --lg-fill-deep: #d9381e;
+  --lg-destructive: #ff383c;
+  --lg-amber: #c27803;
+  --lg-green: #1a9e3f;
+  --lg-rim-shine: 0.62;
+  --lg-blur: 28px;
+  --lg-blur-heavy: 40px;
+  --lg-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --lg-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --lg-corner-shape: squircle;
+  --lg-wallpaper-base: #e8ecf4;
+  --lg-mesh-a: rgb(255 110 64 / 0.24);
+  --lg-mesh-b: rgb(90 155 255 / 0.26);
+  --lg-mesh-c: rgb(180 120 255 / 0.18);
+  --lg-mesh-d: rgb(255 200 130 / 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"])) {
+    --lg-foreground: rgb(255 255 255 / 0.94);
+    --lg-muted: rgb(235 235 245 / 0.62);
+    --lg-glass: rgb(32 34 40 / 0.56);
+    --lg-sidebar-glass: rgb(22 24 29 / 0.58);
+    --lg-glass-active: rgb(70 72 80 / 0.62);
+    --lg-glass-clear: rgb(255 255 255 / 0.11);
+    --lg-glass-clear-active: rgb(255 255 255 / 0.2);
+    --lg-field-glass: rgb(110 112 122 / 0.28);
+    --lg-field-glass-active: rgb(145 148 160 / 0.38);
+    --lg-field-saturate: 1.75;
+    --lg-field-gain: 1.08;
+    --lg-field-shine: 0.24;
+    --lg-field-outline: rgb(255 255 255 / 0.12);
+    --lg-field-shade: rgb(0 0 0 / 0.22);
+    --lg-edge: rgb(255 255 255 / 0.12);
+    --lg-drop: rgb(0 0 0 / 0.25);
+    --lg-shadow: rgb(0 0 0 / 0.44);
+    --lg-separator: rgb(235 235 245 / 0.13);
+    --lg-hover: rgb(255 255 255 / 0.08);
+    --lg-segment-track: rgb(0 0 0 / 0.28);
+    --lg-segment-thumb: rgb(235 235 245 / 0.24);
+    --lg-segment-shadow: rgb(0 0 0 / 0.32);
+    --lg-track: rgb(235 235 245 / 0.24);
+    --lg-on: #30d158;
+    --lg-fill: #ff5722;
+    --lg-fill-deep: #d9381e;
+    --lg-destructive: #ff453a;
+    --lg-amber: #fbbf24;
+    --lg-green: #30d158;
+    --lg-rim-shine: 0.22;
+    --lg-wallpaper-base: #0b0d14;
+    --lg-mesh-a: rgb(255 82 38 / 0.28);
+    --lg-mesh-b: rgb(42 108 255 / 0.26);
+    --lg-mesh-c: rgb(138 66 255 / 0.22);
+    --lg-mesh-d: rgb(255 152 80 / 0.14);
+  }
+}
+
+.lg-glass-surface {
+  background: var(--lg-glass);
+  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-field-saturate)) brightness(var(--lg-field-gain));
+  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-field-saturate)) brightness(var(--lg-field-gain));
+  border: 1px solid var(--lg-edge);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / var(--lg-rim-shine)),
+    inset 0 -0.5px 0 rgb(255 255 255 / 0.09),
+    0 12px 34px var(--lg-shadow),
+    0 2px 6px var(--lg-drop);
+  corner-shape: var(--lg-corner-shape);
+}
+
+.lg-glass-well {
+  background: var(--lg-field-glass);
+  border: 1px solid var(--lg-field-outline);
+  box-shadow:
+    inset 0 1px 2px var(--lg-field-shade),
+    inset 0 -0.5px 0 rgb(255 255 255 / var(--lg-field-shine));
+  corner-shape: var(--lg-corner-shape);
+}
+
+.lg-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 40px;
+  height: 23px;
+  margin: 0;
+  flex: none;
+  border-radius: 999px;
+  border: 0.5px solid var(--lg-edge);
+  background: var(--lg-track);
+  box-shadow: inset 0 1px 2.5px rgb(0 0 0 / 0.18);
+  cursor: pointer;
+  transition: background-color 200ms var(--lg-ease), border-color 200ms var(--lg-ease);
+}
+
+.lg-switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 19px;
+  height: 17px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff 0%, #f3f4f8 100%);
+  box-shadow:
+    0 2px 5px rgb(0 0 0 / 0.22),
+    0 0.5px 1px rgb(0 0 0 / 0.12),
+    inset 0 1px 0 #ffffff;
+  transition: transform 220ms var(--lg-spring), width 160ms var(--lg-ease);
+}
+
+.lg-switch:active::before {
+  width: 22px;
+}
+
+.lg-switch:checked {
+  background: var(--lg-on);
+  border-color: rgb(255 255 255 / 0.18);
+}
+
+.lg-switch:checked::before {
+  transform: translateX(16px);
+}
+
+.lg-switch:checked:active::before {
+  transform: translateX(13px);
+}
+
+.lg-switch:focus-visible {
+  outline: 2.5px solid rgb(255 87 34 / 0.72);
+  outline-offset: 2px;
+}
+
+.lg-btn-glass {
+  appearance: none;
+  background: var(--lg-glass-clear);
+  color: var(--lg-foreground);
+  border: 1px solid var(--lg-edge);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / calc(var(--lg-rim-shine) * 0.85)),
+    0 2px 6px var(--lg-drop);
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 140ms var(--lg-ease), transform 120ms var(--lg-ease), border-color 140ms var(--lg-ease);
+}
+
+.lg-btn-glass:hover:not(:disabled) {
+  background: var(--lg-glass-clear-active);
+}
+
+.lg-btn-glass:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.lg-btn-filled {
+  appearance: none;
+  border: 0.5px solid rgb(255 255 255 / 0.28);
+  background: linear-gradient(180deg, #ff6230 0%, var(--lg-fill) 45%, var(--lg-fill-deep) 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.42),
+    inset 0 -1px 0 rgb(0 0 0 / 0.16),
+    0 8px 20px rgb(224 58 46 / 0.34),
+    0 2px 5px rgb(0 0 0 / 0.18);
+  font-family: inherit;
+  cursor: pointer;
+  transition: filter 140ms var(--lg-ease), transform 120ms var(--lg-ease), box-shadow 140ms var(--lg-ease);
+}
+
+.lg-btn-filled:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.5),
+    0 10px 24px rgb(224 58 46 / 0.42),
+    0 2px 6px rgb(0 0 0 / 0.2);
+}
+
+.lg-btn-filled:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.lg-btn-filled:disabled {
+  opacity: 0.62;
+  cursor: progress;
+}
+
+.lg-btn-glass:focus-visible,
+.lg-btn-filled:focus-visible {
+  outline: 2.5px solid rgb(255 87 34 / 0.72);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .lg-glass-surface,
+  .lg-btn-glass {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--lg-wallpaper-base);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :where(:root, [data-theme="light"]) {
+    --lg-edge: rgb(0 0 0 / 0.28);
+    --lg-separator: rgb(0 0 0 / 0.28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :where(:root:not([data-theme="light"])) {
+      --lg-edge: rgb(255 255 255 / 0.32);
+      --lg-separator: rgb(255 255 255 / 0.26);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-switch,
+  .lg-switch::before,
+  .lg-btn-glass,
+  .lg-btn-filled {
+    transition: none;
+  }
+}

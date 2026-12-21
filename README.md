@@ -28,7 +28,9 @@ Reddit feeds compress images into downscaled `preview.redd.it` thumbnails and sp
 - **Full gallery support** — Lazily resolves `gallery_data` and `media_metadata` in exact slide order, including mixed image, animated GIF, and video galleries.
 - **Videos with audio (no backend, no WASM)** — Includes a pure JavaScript ISO BMFF MP4 remuxer that parses DASH/CMAF manifests and merges H.264 video + AAC audio directly into a standard progressive `.mp4` that plays everywhere (QuickTime, iOS Photos, Android, Windows, VLC, Telegram).
 - **Multi-post batch selection** — Pick multiple image, gallery, and video posts using the circular toggle beside **Save**, then click **Download All** in the floating action bar.
-- **Bulk subreddit dashboard** — Open the full dashboard tab, paste any subreddit URL (e.g., `https://www.reddit.com/r/photography/`), pick the post count and media types (images, galleries, videos, GIFs), and download cleanly with pause/resume/stop controls.
+- **Bulk subreddit dashboard** — Open the full dashboard tab, paste any subreddit URL, pick the post count and media types (images, galleries, videos, GIFs), and download cleanly with pause/resume/stop controls.
+- **macOS Liquid Glass dashboard & popup** — Translucent frosted glass UI inspired by [0kzh/glisse](https://github.com/0kzh/glisse) (segmented controls, specular rims, squircle corners, macOS switches, light/dark modes) paired with clean Reddit-native in-feed controls.
+- **Same-origin Reddit listing bridge** — Bulk downloads route `.json` requests through any open Reddit tab session (`credentials: 'same-origin'`) to avoid `HTTP 403` blocks from Reddit's edge WAF.
 - **Folder-aware duplicate protection** — Automatically checks existing Chrome downloads and an optional linked local folder (recursively across all subfolders via the File System Access API) to skip duplicate posts and even individual already-saved gallery slides without overwriting or re-downloading.
 - **Crossposts & inline media** — Recursively unwraps `crosspost_parent_list`, extracts inline self-post images, converts `i.imgur.com/*.gifv` to `.gif`, and supports direct external image links.
 - **Native-feeling UI** — Sits cleanly inside both modern Reddit (`www.reddit.com` / `sh.reddit.com` open Shadow DOM) and Classic Reddit (`old.reddit.com`), adapting automatically to light and dark modes.
@@ -109,6 +111,8 @@ Reddrop is built with **zero runtime dependencies** and **no build step**:
 manifest.json                 Manifest V3 definition (scoped permissions)
 icons/                        Generated anti-aliased PNG icons (16/48/128)
 src/
+  styles/
+    liquid-glass.css          macOS Liquid Glass tokens & primitives (inspired by 0kzh/glisse)
   lib/
     media-resolver.js         URL normalization, JSON/gallery/crosspost/DASH parser
     mp4-remuxer.js            Pure-JS ISO BMFF MP4 remuxer (fMP4 + progressive)
@@ -176,6 +180,6 @@ npm run icons      # Regenerate PNG icons
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and follow our [Code of Conduct](CODE_OF_CONDUCT.md). Security vulnerabilities should be reported privately per [SECURITY.md](SECURITY.md).
 
-## License
+## Credits & License
 
-Released under the [MIT License](LICENSE). © 2026 Ehsan Shahbazi.
+Glass optical design tokens inspired by [0kzh/glisse](https://github.com/0kzh/glisse) (MIT). Released under the [MIT License](LICENSE). © 2026 Ehsan Shahbazi.

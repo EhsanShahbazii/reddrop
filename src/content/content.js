@@ -1258,15 +1258,51 @@
       }
     }, true);
 
-    chrome.runtime.onMessage.addListener((message) => {
-      if (!message || message.type !== 'REDDROP_PROGRESS') return;
-      const btnSet = state.buttonsByPostId.get(message.postId);
-      if (!btnSet) return;
-      for (const btn of btnSet) {
-        if (btn.isConnected) {
-          setButtonVisual(btn, 'loading', { current: message.current, total: message.total });
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (!message || typeof message.type !== 'string') return false;
+
+      if (message.type === 'REDDROP_TAB_FETCH_JSON') {
+        (async () => {
+          try {
+            const relUrl = typeof message.url === 'string' ? message.url : '';
+            const parsed = new URL(relUrl, location.origin);
+            if (
+              parsed.origin !== location.origin ||
+              !parsed.pathname.startsWith('/r/') ||
+              !parsed.pathname.endsWith('.json')
+            ) {
+              sendResponse({ ok: false, status: 400, error: 'Blocked non-subreddit JSON path.' });
+              return;
+            }
+            const res = await fetch(`${parsed.pathname}${parsed.search}`, {
+              credentials: 'same-origin',
+              headers: { Accept: 'application/json' }
+            });
+            const retryAfter = res.headers.get('retry-after') || '';
+            if (!res.ok) {
+              sendResponse({ ok: false, status: res.status, retryAfter });
+              return;
+            }
+            const data = await res.json();
+            sendResponse({ ok: true, status: res.status, data });
+          } catch (err) {
+            sendResponse({ ok: false, status: 0, error: err?.message || 'Tab fetch failed.' });
+          }
+        })();
+        return true;
+      }
+
+      if (message.type === 'REDDROP_PROGRESS') {
+        const btnSet = state.buttonsByPostId.get(message.postId);
+        if (btnSet) {
+          for (const btn of btnSet) {
+            if (btn.isConnected) {
+              setButtonVisual(btn, 'loading', { current: message.current, total: message.total });
+            }
+          }
         }
       }
+      return false;
     });
 
     chrome.storage.onChanged.addListener((changes, areaName) => {

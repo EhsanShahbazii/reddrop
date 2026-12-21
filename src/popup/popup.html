@@ -4,20 +4,22 @@
   <meta charset="utf-8">
   <meta name="color-scheme" content="light dark">
   <title>Reddrop — Reddit Media Saver</title>
+  <link rel="stylesheet" href="../styles/liquid-glass.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
+  <div class="wallpaper" aria-hidden="true"></div>
   <main class="card">
-    <header class="hero">
+    <header class="hero lg-glass-surface">
       <div class="hero-top">
         <div class="brand">
           <img class="brand-icon" src="../../icons/icon-48.png" width="36" height="36" alt="">
           <div>
             <h1 class="brand-name">Reddrop</h1>
-            <p class="tagline">Original-quality Reddit media saver</p>
+            <p class="tagline">Reddit media saver</p>
           </div>
         </div>
-        <span class="version-pill">v1.1.0</span>
+        <span class="version-pill">v1.2.0</span>
       </div>
 
       <div class="stat-strip">
@@ -29,34 +31,34 @@
       </div>
     </header>
 
-    <section class="settings" aria-label="Preferences">
+    <section class="settings lg-glass-surface" aria-label="Preferences">
       <label class="setting-row" for="optShowLabel">
         <span class="setting-copy">
           <span class="setting-title">Show “Save” label</span>
-          <span class="setting-desc">Disable for compact icon-only buttons</span>
+          <span class="setting-desc">Disable for icon-only pills</span>
         </span>
-        <input id="optShowLabel" class="switch-input" type="checkbox" switch checked>
+        <input id="optShowLabel" class="lg-switch" type="checkbox" switch checked>
       </label>
 
       <label class="setting-row" for="optFullGallery">
         <span class="setting-copy">
           <span class="setting-title">Save full galleries</span>
-          <span class="setting-desc">Download every item in multi-media posts</span>
+          <span class="setting-desc">All items in multi-media posts</span>
         </span>
-        <input id="optFullGallery" class="switch-input" type="checkbox" switch checked>
+        <input id="optFullGallery" class="lg-switch" type="checkbox" switch checked>
       </label>
 
       <label class="setting-row" for="optOrganize">
         <span class="setting-copy">
           <span class="setting-title">Sort by subreddit</span>
-          <span class="setting-desc">Group saved files into subreddit folders</span>
+          <span class="setting-desc">Group into subreddit folders</span>
         </span>
-        <input id="optOrganize" class="switch-input" type="checkbox" switch>
+        <input id="optOrganize" class="lg-switch" type="checkbox" switch>
       </label>
     </section>
 
     <div class="btn-stack">
-      <button id="openDashboardBtn" class="primary-btn" type="button">
+      <button id="openDashboardBtn" class="lg-btn-filled primary-btn" type="button">
         <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="3" width="7" height="7" rx="1.5"/>
           <rect x="14" y="3" width="7" height="7" rx="1.5"/>
@@ -65,7 +67,7 @@
         </svg>
         <span>Open Bulk Dashboard</span>
       </button>
-      <button id="openFolderBtn" class="secondary-btn" type="button">
+      <button id="openFolderBtn" class="lg-btn-glass secondary-btn" type="button">
         <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
         </svg>
@@ -74,8 +76,7 @@
     </div>
 
     <footer class="footer">
-      <span class="folder-hint">Downloads / Reddrop</span>
-      <span class="meta-note">Local-only · Zero tracking</span>
+      <span class="folder-hint">Downloads / Reddrop · Local-only</span>
     </footer>
   </main>
 

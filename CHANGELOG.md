@@ -4,6 +4,16 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-21
+
+### Added
+- **macOS Liquid Glass UI** (`src/styles/liquid-glass.css`) for the extension popup and Bulk Dashboard — optical tokens, translucent frosted layering, ambient mesh backdrop, specular rim highlights, squircle corners (`corner-shape: squircle`), Glisse-inspired segmented `Sort` control, and glossy macOS switches, inspired by [0kzh/glisse](https://github.com/0kzh/glisse) (MIT).
+- Subtle Liquid Glass frosted finish on the floating batch bar and toast notifications while preserving native Reddit-style **Save** / **Select** pills in the feed.
+- One-click **Open Reddit Tab** recovery banner inside the Dashboard when Reddit returns `HTTP 403`.
+
+### Fixed
+- **Dashboard HTTP 403 error on subreddit listings** — Reddit's edge WAF blocks `.json` requests sent from non-Reddit origins (`chrome-extension://`). Added a strict, same-origin listing fetch bridge (`REDDROP_FETCH_LISTING` → `REDDROP_TAB_FETCH_JSON`) that queries through an already-open Reddit tab session (`credentials: 'same-origin'`), falling back cleanly to `www.reddit.com` / `old.reddit.com` direct fetch when no tab is open.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

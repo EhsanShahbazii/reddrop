@@ -371,3 +371,69 @@ test('service worker supports REDDROP_CHECK_DOWNLOADS, REDDROP_OPEN_DASHBOARD, a
   assert.equal(downloads[0].filename, 'Reddrop/pics/pics - Trip (gal9)_03.jpg');
   assert.equal(downloads[1].filename, 'Reddrop/pics/pics - Trip (gal9)_04.jpg');
 });
+
+test('service worker routes REDDROP_FETCH_LISTING through an open Reddit tab to avoid HTTP 403', async () => {
+  let messageListener = null;
+  const tabMessages = [];
+  const openedTabs = [];
+
+  const mockChrome = {
+    runtime: {
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(fn) { messageListener = fn; } }
+    },
+    storage: { local: { async get(d) { return d; }, async set() {} } },
+    tabs: {
+      async query() { return [{ id: 42 }]; },
+      async sendMessage(tabId, msg) {
+        tabMessages.push({ tabId, msg });
+        return { ok: true, status: 200, data: { data: { children: [{ data: { id: 'ok1' } }], after: '' } } };
+      },
+      async create(opts) { openedTabs.push(opts); }
+    },
+    downloads: {}
+  };
+
+  const sandbox = {
+    console, URL, Headers, AbortController, setTimeout, clearTimeout,
+    chrome: mockChrome,
+    fetch: async () => ({ ok: false, status: 403, headers: new Headers() }),
+    globalThis: null,
+    self: null,
+    importScripts(scriptPath) {
+      const abs = path.join(ROOT, scriptPath.replace(/^\//, ''));
+      vm.runInContext(fs.readFileSync(abs, 'utf8'), context, { filename: abs });
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8'), context);
+
+  const res = await new Promise((resolve) => {
+    messageListener(
+      { type: 'REDDROP_FETCH_LISTING', url: 'https://www.reddit.com/r/pics/hot.json?raw_json=1&limit=25' },
+      {},
+      resolve
+    );
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.status, 200);
+  assert.equal(res.source, 'tab');
+  assert.equal(tabMessages[0].tabId, 42);
+  assert.equal(tabMessages[0].msg.url, '/r/pics/hot.json?raw_json=1&limit=25');
+
+  // Reject arbitrary non-Reddit URLs
+  const blocked = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_FETCH_LISTING', url: 'https://evil.example.com/r/pics/hot.json' }, {}, resolve);
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 400);
+
+  // Open Reddit tab helper sanitizes subreddit token
+  const tabOpen = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_OPEN_REDDIT_TAB', subreddit: 'pics/../../bad' }, {}, resolve);
+  });
+  assert.equal(tabOpen.ok, true);
+  assert.equal(openedTabs[0].url, 'https://www.reddit.com/r/picsbad/');
+});

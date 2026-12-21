@@ -42,6 +42,7 @@ const requiredFiles = [
   'src/dashboard/dashboard.html',
   'src/dashboard/dashboard.css',
   'src/dashboard/dashboard.js',
+  'src/styles/liquid-glass.css',
   'src/lib/media-resolver.js',
   'src/lib/mp4-remuxer.js',
   'src/lib/dedupe.js',

@@ -460,6 +460,109 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'REDDROP_OPEN_REDDIT_TAB') {
+    (async () => {
+      try {
+        const sub = typeof message.subreddit === 'string'
+          ? message.subreddit.trim().replace(/[^a-zA-Z0-9_]/g, '')
+          : '';
+        const targetUrl = sub ? `https://www.reddit.com/r/${sub}/` : 'https://www.reddit.com/';
+        await chrome.tabs.create({ url: targetUrl });
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Unable to open Reddit.' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REDDROP_FETCH_LISTING') {
+    (async () => {
+      try {
+        const rawUrl = typeof message.url === 'string' ? message.url : '';
+        let parsed;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          sendResponse({ ok: false, status: 400, error: 'Invalid subreddit URL.' });
+          return;
+        }
+        const allowedHosts = new Set(['www.reddit.com', 'sh.reddit.com', 'old.reddit.com', 'reddit.com']);
+        if (!allowedHosts.has(parsed.hostname.toLowerCase()) || !parsed.pathname.startsWith('/r/') || !parsed.pathname.endsWith('.json')) {
+          sendResponse({ ok: false, status: 400, error: 'Only Reddit subreddit JSON listings are allowed.' });
+          return;
+        }
+
+        // Tier 1: Same-origin fetch inside an already-open Reddit tab (bypasses WAF 403s using natural browser session).
+        let tabs = [];
+        try {
+          tabs = await chrome.tabs.query({
+            url: ['https://www.reddit.com/*', 'https://sh.reddit.com/*', 'https://old.reddit.com/*']
+          });
+        } catch {
+          tabs = [];
+        }
+
+        for (const tab of tabs) {
+          if (typeof tab.id !== 'number') continue;
+          try {
+            const tabRes = await chrome.tabs.sendMessage(tab.id, {
+              type: 'REDDROP_TAB_FETCH_JSON',
+              url: `${parsed.pathname}${parsed.search}`
+            });
+            if (tabRes && typeof tabRes.status === 'number' && tabRes.status > 0) {
+              sendResponse({ ...tabRes, source: 'tab', hasRedditTab: true });
+              return;
+            }
+          } catch {
+            // Tab may have been opened before extension reload; try next tab.
+          }
+        }
+
+        // Tier 2: Direct fallback fetch on www.reddit.com then old.reddit.com.
+        const fallbackUrls = [
+          `https://www.reddit.com${parsed.pathname}${parsed.search}`,
+          `https://old.reddit.com${parsed.pathname}${parsed.search}`
+        ];
+        let lastStatus = 0;
+        let lastRetry = '';
+        for (const candidateUrl of fallbackUrls) {
+          try {
+            const res = await fetchWithTimeout(candidateUrl, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              credentials: 'include'
+            });
+            lastStatus = res.status;
+            lastRetry = res.headers.get('retry-after') || '';
+            if (res.ok) {
+              const data = await res.json();
+              sendResponse({ ok: true, status: res.status, data, source: 'direct', hasRedditTab: tabs.length > 0 });
+              return;
+            }
+            if (res.status === 429 || res.status === 404) {
+              sendResponse({ ok: false, status: res.status, retryAfter: lastRetry, source: 'direct', hasRedditTab: tabs.length > 0 });
+              return;
+            }
+          } catch {
+            // Try next fallback host.
+          }
+        }
+
+        sendResponse({
+          ok: false,
+          status: lastStatus || 403,
+          retryAfter: lastRetry,
+          source: 'direct',
+          hasRedditTab: tabs.length > 0
+        });
+      } catch (err) {
+        sendResponse({ ok: false, status: 0, error: err?.message || 'Listing fetch failed.' });
+      }
+    })();
+    return true;
+  }
+
   if (message.type === 'REDDROP_GET_STATE') {
     (async () => {
       try {
