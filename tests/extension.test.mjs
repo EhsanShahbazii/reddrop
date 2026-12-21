@@ -19,7 +19,7 @@ test('manifest.json is valid Manifest V3 with minimal permissions and real PNG i
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
 
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions.sort(), ['downloads', 'offscreen', 'storage']);
+  assert.deepEqual(manifest.permissions.sort(), ['downloads', 'offscreen', 'scripting', 'storage']);
   assert.equal(manifest.host_permissions.includes('https://v.redd.it/*'), true);
   assert.equal(manifest.host_permissions.includes('<all_urls>'), false);
 
@@ -436,4 +436,80 @@ test('service worker routes REDDROP_FETCH_LISTING through an open Reddit tab to 
   });
   assert.equal(tabOpen.ok, true);
   assert.equal(openedTabs[0].url, 'https://www.reddit.com/r/picsbad/');
+});
+
+test('service worker falls back to MAIN-world HTML fetch when .json returns 403 and supports live DOM harvest', async () => {
+  let messageListener = null;
+  const scriptCalls = [];
+  const harvestedCalls = [];
+
+  const mockChrome = {
+    runtime: {
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(fn) { messageListener = fn; } }
+    },
+    storage: { local: { async get(d) { return d; }, async set() {} } },
+    scripting: {
+      async executeScript(opts) {
+        scriptCalls.push(opts);
+        if (opts.world === 'MAIN') {
+          const [, acceptKind] = opts.args;
+          if (acceptKind === 'json') {
+            return [{ result: { ok: false, status: 403, format: 'json' } }];
+          }
+          if (acceptKind === 'html') {
+            return [{ result: { ok: true, status: 200, format: 'html', html: '<shreddit-post id="t3_abc1" post-type="image" content-href="https://i.redd.it/a.jpg" permalink="/r/pics/comments/abc1/hi/" post-title="Hi"></shreddit-post>' } }];
+          }
+        }
+        return [{ result: null }];
+      }
+    },
+    tabs: {
+      onUpdated: { addListener() {}, removeListener() {} },
+      async query() { return [{ id: 88 }]; },
+      async create() { return { id: 99 }; },
+      async sendMessage(tabId, msg) {
+        harvestedCalls.push({ tabId, msg });
+        if (msg.type === 'REDDROP_DOM_HARVEST') {
+          return { ok: true, posts: [{ post: { id: 'dom1' }, images: [{ kind: 'image', candidates: ['https://i.redd.it/d1.jpg'] }] }], totalNodes: 1 };
+        }
+        return { ok: false, status: 403 };
+      }
+    },
+    downloads: {}
+  };
+
+  const sandbox = {
+    console, URL, Headers, AbortController, setTimeout, clearTimeout,
+    chrome: mockChrome,
+    fetch: async () => ({ ok: false, status: 403, headers: new Headers() }),
+    globalThis: null,
+    self: null,
+    importScripts(scriptPath) {
+      const abs = path.join(ROOT, scriptPath.replace(/^\//, ''));
+      vm.runInContext(fs.readFileSync(abs, 'utf8'), context, { filename: abs });
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8'), context);
+
+  const htmlRes = await new Promise((resolve) => {
+    messageListener({
+      type: 'REDDROP_FETCH_LISTING',
+      url: 'https://www.reddit.com/r/pics/hot.json?raw_json=1&limit=25',
+      htmlPath: '/r/pics/hot/'
+    }, {}, resolve);
+  });
+  assert.equal(htmlRes.ok, true);
+  assert.equal(htmlRes.format, 'html');
+  assert.equal(htmlRes.source, 'main-html');
+
+  const harvestRes = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_HARVEST_TAB', tabId: 88, scroll: true }, {}, resolve);
+  });
+  assert.equal(harvestRes.ok, true);
+  assert.equal(harvestRes.posts[0].post.id, 'dom1');
+  assert.equal(harvestedCalls[0].msg.scroll, true);
 });

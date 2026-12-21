@@ -4,6 +4,16 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-21
+
+### Fixed
+- **Eliminated HTTP 403 dead-end in Bulk Subreddit Dashboard** — Reddit blocks unauthenticated `.json` endpoints (and sometimes isolated-world fetches) with `HTTP 403`. Added a 3-stage automatic fallback pipeline:
+  1. `MAIN`-world same-origin `.json` fetch via `chrome.scripting.executeScript({ world: 'MAIN' })`.
+  2. `MAIN`-world Shreddit HTML feed fetch (`/r/<sub>/<sort>/` and `/svc/shreddit/community-more-posts/<sort>/`) parsed with `parseShredditHtmlPosts()`.
+  3. Automatic **Live Tab Auto-Scroll DOM Harvester** (`REDDROP_PREPARE_HARVEST_TAB` / `REDDROP_HARVEST_TAB` / `REDDROP_DOM_HARVEST`) that reads `<shreddit-post>` elements directly from the real visible Reddit tab and scrolls smoothly to load more posts — immune to `.json` API blocks.
+- Auto-waits cleanly on Reddit 18+ confirmation or login gates and resumes automatically once posts render.
+- Auto-injects the content script on pre-existing Reddit tabs (`__reddropContentLoaded` idempotent guard) so users never need to manually refresh after reloading the extension.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added

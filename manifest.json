@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Reddrop — Reddit Media Saver",
   "short_name": "Reddrop",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Download original-quality Reddit images, galleries, and videos with audio — plus bulk subreddit downloads with duplicate protection.",
   "homepage_url": "https://github.com/EhsanShahbazii/reddrop",
   "icons": {
@@ -22,7 +22,8 @@
   "permissions": [
     "downloads",
     "storage",
-    "offscreen"
+    "offscreen",
+    "scripting"
   ],
   "host_permissions": [
     "https://www.reddit.com/*",

@@ -327,6 +327,110 @@
     return filters.images !== false;
   }
 
+  function extractXmlAttr(tagStr, attrName) {
+    const regex = new RegExp(`\\b${attrName}\\s*=\\s*"([^"]*)"`, 'i');
+    const m = tagStr.match(regex);
+    if (!m) return '';
+    return m[1]
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>');
+  }
+
+  function extractMorePostsCursor(html) {
+    if (typeof html !== 'string' || !html) return '';
+    // Look for Shreddit faceplate-partial pointing to community-more-posts with after=<token>
+    const matches = html.matchAll(/community-more-posts[^"'>\s]*\?([^"'>\s]+)/gi);
+    for (const m of matches) {
+      const qs = m[1].replace(/&amp;/g, '&');
+      const params = new URLSearchParams(qs);
+      const after = params.get('after');
+      if (after) return after;
+    }
+    const cursorMatch = html.match(/\bcursor\s*=\s*"([^"]+)"/i);
+    if (cursorMatch) return cursorMatch[1];
+    return '';
+  }
+
+  function parseShredditHtmlPosts(html) {
+    if (typeof html !== 'string' || !html.includes('<shreddit-post')) {
+      return { posts: [], after: extractMorePostsCursor(html) };
+    }
+
+    const posts = [];
+    const seen = new Set();
+    const blockRegex = /<shreddit-post\b([^>]*)>([\s\S]*?)<\/shreddit-post>/gi;
+    let match;
+
+    while ((match = blockRegex.exec(html)) !== null) {
+      const attrs = match[1];
+      const inner = match[2];
+      if (/\bpromoted\b|\bis-ad\b/i.test(attrs)) continue;
+
+      const permalink = extractXmlAttr(attrs, 'permalink');
+      const pMatch = permalink.match(/\/comments\/([a-z0-9]+)/i);
+      const rawId =
+        extractXmlAttr(attrs, 'id') ||
+        extractXmlAttr(attrs, 'thing-id') ||
+        (pMatch ? pMatch[1] : '');
+      const postId = rawId.replace(/^t3_/i, '').trim();
+      if (!postId || seen.has(postId)) continue;
+      seen.add(postId);
+
+      const postType = extractXmlAttr(attrs, 'post-type').toLowerCase();
+      const contentHref = extractXmlAttr(attrs, 'content-href');
+      const title = extractXmlAttr(attrs, 'post-title');
+      const subreddit = (extractXmlAttr(attrs, 'subreddit-prefixed-name') || extractXmlAttr(attrs, 'subreddit-name') || '')
+        .replace(/^\/?r\//i, '')
+        .trim();
+
+      const hasGallery = /<gallery-carousel\b/i.test(inner) || postType === 'gallery' || /\/gallery\/[a-z0-9]+/i.test(contentHref);
+      const videoUrls = [];
+      const vMatchAll = inner.matchAll(/https?:\/\/v\.redd\.it\/[a-zA-Z0-9_-]+/g);
+      for (const vm of vMatchAll) {
+        if (!videoUrls.includes(vm[0])) videoUrls.push(vm[0]);
+      }
+      if (/v\.redd\.it\//i.test(contentHref) && !videoUrls.includes(contentHref)) {
+        videoUrls.push(contentHref);
+      }
+
+      const mediaUrls = [];
+      const imgRegex = /<img\b([^>]*)>/gi;
+      let im;
+      while ((im = imgRegex.exec(inner)) !== null) {
+        const iAttrs = im[1];
+        const srcset = extractXmlAttr(iAttrs, 'srcset') || extractXmlAttr(iAttrs, 'data-lazy-srcset');
+        const src = extractXmlAttr(iAttrs, 'data-lazy-src') || extractXmlAttr(iAttrs, 'src');
+        const picked = srcset
+          ? (srcset.split(/,\s+(?=https?:\/\/|\/)/).pop()?.trim().split(/\s+/)[0] || src)
+          : src;
+        if (!picked) continue;
+        if (/redditstatic\.com|styles\.redditmedia\.com|emoji\.redditmedia\.com|avatar|snoovatar/i.test(picked)) continue;
+        if (!mediaUrls.includes(picked)) mediaUrls.push(picked);
+      }
+
+      const hasVideo = postType === 'video' || postType === 'gif' || /<shreddit-player/i.test(inner) || videoUrls.length > 0;
+      const resolvedPostType = hasGallery ? 'gallery' : (hasVideo ? 'video' : (postType || (mediaUrls.length > 0 ? 'image' : '')));
+
+      posts.push({
+        postId,
+        postType: resolvedPostType,
+        contentHref,
+        permalink,
+        title,
+        subreddit,
+        isCrosspost: /\bcrosspost-origin\b/i.test(attrs) || postType === 'crosspost',
+        mediaUrls,
+        videoUrls,
+        imageCount: Math.max(mediaUrls.length, hasVideo ? 1 : 0)
+      });
+    }
+
+    return { posts, after: extractMorePostsCursor(html) };
+  }
+
   const api = {
     VALID_SORTS,
     VALID_TIMES,
@@ -343,7 +447,9 @@
     isItemDuplicate,
     filterDuplicateItems,
     classifyPostMedia,
-    matchesMediaFilters
+    matchesMediaFilters,
+    extractMorePostsCursor,
+    parseShredditHtmlPosts
   };
 
   globalScope.ReddropDedupe = api;

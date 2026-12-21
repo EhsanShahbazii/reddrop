@@ -388,6 +388,252 @@ async function handleSavePost(message, sender) {
   };
 }
 
+async function waitForTabComplete(tabId, timeoutMs = 18000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (chrome.tabs?.onUpdated) {
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+      }
+      resolve();
+    };
+    const onUpdated = (id, changeInfo) => {
+      if (id === tabId && changeInfo.status === 'complete') {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    if (chrome.tabs?.onUpdated) {
+      chrome.tabs.onUpdated.addListener(onUpdated);
+    } else {
+      finish();
+    }
+  });
+}
+
+async function ensureContentScriptInjected(tabId) {
+  if (!chrome.scripting?.executeScript) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['src/lib/media-resolver.js', 'src/content/content.js']
+    });
+  } catch {
+    // Tab may still be navigating or restricted; caller handles sendMessage errors.
+  }
+}
+
+async function executeMainWorldFetch(tabId, pathAndQuery, acceptKind = 'json') {
+  if (!chrome.scripting?.executeScript) return null;
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      args: [pathAndQuery, acceptKind],
+      func: async (relUrl, kind) => {
+        try {
+          const parsed = new URL(relUrl, location.origin);
+          if (parsed.origin !== location.origin) {
+            return { ok: false, status: 400, error: 'Origin mismatch' };
+          }
+          const isJson = kind === 'json';
+          const res = await fetch(`${parsed.pathname}${parsed.search}`, {
+            credentials: 'same-origin',
+            headers: {
+              Accept: isJson ? 'application/json' : 'text/html,application/xhtml+xml'
+            }
+          });
+          const retryAfter = res.headers.get('retry-after') || '';
+          if (!res.ok) {
+            return { ok: false, status: res.status, retryAfter, format: kind };
+          }
+          if (isJson) {
+            const data = await res.json();
+            return { ok: true, status: res.status, data, format: 'json' };
+          }
+          const html = await res.text();
+          return { ok: true, status: res.status, html, format: 'html' };
+        } catch (err) {
+          return { ok: false, status: 0, error: err?.message || 'Main-world fetch failed', format: kind };
+        }
+      }
+    });
+    return results?.[0]?.result || null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleFetchListing(message) {
+  const rawUrl = typeof message.url === 'string' ? message.url : '';
+  const htmlPath = typeof message.htmlPath === 'string' ? message.htmlPath : '';
+
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { ok: false, status: 400, error: 'Invalid subreddit URL.' };
+  }
+  const allowedHosts = new Set(['www.reddit.com', 'sh.reddit.com', 'old.reddit.com', 'reddit.com']);
+  if (!allowedHosts.has(parsed.hostname.toLowerCase()) || !parsed.pathname.startsWith('/r/') || !parsed.pathname.endsWith('.json')) {
+    return { ok: false, status: 400, error: 'Only Reddit subreddit JSON listings are allowed.' };
+  }
+
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({
+      url: ['https://www.reddit.com/*', 'https://sh.reddit.com/*', 'https://old.reddit.com/*']
+    });
+  } catch {
+    tabs = [];
+  }
+
+  let lastStatus = 0;
+  let lastRetry = '';
+  const jsonRel = `${parsed.pathname}${parsed.search}`;
+
+  // Tier 1: Execute fetch in the Reddit tab's MAIN world (genuine Origin, Sec-Fetch-Site: same-origin, session cookies).
+  for (const tab of tabs) {
+    if (typeof tab.id !== 'number') continue;
+    const mainJson = await executeMainWorldFetch(tab.id, jsonRel, 'json');
+    if (mainJson && mainJson.ok) {
+      return { ...mainJson, source: 'main-json', hasRedditTab: true };
+    }
+    if (mainJson && mainJson.status > 0) {
+      lastStatus = mainJson.status;
+      lastRetry = mainJson.retryAfter || '';
+      if (mainJson.status === 429 || mainJson.status === 404) {
+        return { ...mainJson, source: 'main-json', hasRedditTab: true };
+      }
+    }
+
+    // Tier 2: Shreddit HTML feed endpoint in MAIN world when .json is blocked with 403.
+    if (htmlPath && (htmlPath.startsWith('/r/') || htmlPath.startsWith('/svc/shreddit/'))) {
+      const mainHtml = await executeMainWorldFetch(tab.id, htmlPath, 'html');
+      if (mainHtml && mainHtml.ok && typeof mainHtml.html === 'string' && mainHtml.html.includes('<shreddit-post')) {
+        return { ...mainHtml, source: 'main-html', hasRedditTab: true };
+      }
+    }
+
+    // Fallback: isolated-world content script message relay (keeps backward compatibility).
+    try {
+      const tabRes = await chrome.tabs.sendMessage(tab.id, {
+        type: 'REDDROP_TAB_FETCH_JSON',
+        url: jsonRel
+      });
+      if (tabRes && tabRes.ok) {
+        return { ...tabRes, format: 'json', source: 'tab', hasRedditTab: true };
+      }
+      if (tabRes && typeof tabRes.status === 'number' && tabRes.status > 0) {
+        lastStatus = tabRes.status;
+        lastRetry = tabRes.retryAfter || '';
+      }
+    } catch {
+      // Tab may have opened before reload; continue.
+    }
+  }
+
+  // Tier 3: Direct fallback when no open Reddit tab exists.
+  if (tabs.length === 0) {
+    for (const candidateUrl of [
+      `https://www.reddit.com${jsonRel}`,
+      `https://old.reddit.com${jsonRel}`
+    ]) {
+      try {
+        const res = await fetchWithTimeout(candidateUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          credentials: 'include'
+        });
+        lastStatus = res.status;
+        lastRetry = res.headers.get('retry-after') || '';
+        if (res.ok) {
+          const data = await res.json();
+          return { ok: true, status: res.status, data, format: 'json', source: 'direct', hasRedditTab: false };
+        }
+        if (res.status === 429 || res.status === 404) {
+          return { ok: false, status: res.status, retryAfter: lastRetry, source: 'direct', hasRedditTab: false };
+        }
+      } catch {
+        // Continue to next host.
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: lastStatus || 403,
+    retryAfter: lastRetry,
+    source: tabs.length > 0 ? 'tab' : 'direct',
+    hasRedditTab: tabs.length > 0
+  };
+}
+
+async function handlePrepareHarvestTab(message) {
+  const subreddit = typeof message.subreddit === 'string'
+    ? message.subreddit.trim().replace(/[^a-zA-Z0-9_]/g, '')
+    : '';
+  if (!subreddit) {
+    return { ok: false, error: 'Invalid subreddit name.' };
+  }
+
+  const sort = ['hot', 'new', 'top', 'rising'].includes(message.sort) ? message.sort : 'hot';
+  const time = ['hour', 'day', 'week', 'month', 'year', 'all'].includes(message.time) ? message.time : 'month';
+  const query = sort === 'top' ? `?t=${encodeURIComponent(time)}` : '';
+  const targetUrl = `https://www.reddit.com/r/${subreddit}/${sort}/${query}`;
+
+  let matching = [];
+  try {
+    matching = await chrome.tabs.query({
+      url: [
+        `https://www.reddit.com/r/${subreddit}/*`,
+        `https://sh.reddit.com/r/${subreddit}/*`,
+        `https://old.reddit.com/r/${subreddit}/*`
+      ]
+    });
+  } catch {
+    matching = [];
+  }
+
+  let tab = matching[0] || null;
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: targetUrl, active: true });
+    await waitForTabComplete(tab.id, 18000);
+    await delay(1400);
+  }
+
+  await ensureContentScriptInjected(tab.id);
+  return { ok: true, tabId: tab.id, url: targetUrl };
+}
+
+async function handleHarvestTab(message) {
+  const tabId = message.tabId;
+  if (typeof tabId !== 'number') {
+    return { ok: false, error: 'Missing tab ID.' };
+  }
+
+  try {
+    return await chrome.tabs.sendMessage(tabId, {
+      type: 'REDDROP_DOM_HARVEST',
+      scroll: Boolean(message.scroll)
+    });
+  } catch {
+    await ensureContentScriptInjected(tabId);
+    await delay(300);
+    try {
+      return await chrome.tabs.sendMessage(tabId, {
+        type: 'REDDROP_DOM_HARVEST',
+        scroll: Boolean(message.scroll)
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Could not reach Reddit tab.' };
+    }
+  }
+}
+
 chrome.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'install') {
     await chrome.storage.local.set({
@@ -479,85 +725,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'REDDROP_FETCH_LISTING') {
     (async () => {
       try {
-        const rawUrl = typeof message.url === 'string' ? message.url : '';
-        let parsed;
-        try {
-          parsed = new URL(rawUrl);
-        } catch {
-          sendResponse({ ok: false, status: 400, error: 'Invalid subreddit URL.' });
-          return;
-        }
-        const allowedHosts = new Set(['www.reddit.com', 'sh.reddit.com', 'old.reddit.com', 'reddit.com']);
-        if (!allowedHosts.has(parsed.hostname.toLowerCase()) || !parsed.pathname.startsWith('/r/') || !parsed.pathname.endsWith('.json')) {
-          sendResponse({ ok: false, status: 400, error: 'Only Reddit subreddit JSON listings are allowed.' });
-          return;
-        }
-
-        // Tier 1: Same-origin fetch inside an already-open Reddit tab (bypasses WAF 403s using natural browser session).
-        let tabs = [];
-        try {
-          tabs = await chrome.tabs.query({
-            url: ['https://www.reddit.com/*', 'https://sh.reddit.com/*', 'https://old.reddit.com/*']
-          });
-        } catch {
-          tabs = [];
-        }
-
-        for (const tab of tabs) {
-          if (typeof tab.id !== 'number') continue;
-          try {
-            const tabRes = await chrome.tabs.sendMessage(tab.id, {
-              type: 'REDDROP_TAB_FETCH_JSON',
-              url: `${parsed.pathname}${parsed.search}`
-            });
-            if (tabRes && typeof tabRes.status === 'number' && tabRes.status > 0) {
-              sendResponse({ ...tabRes, source: 'tab', hasRedditTab: true });
-              return;
-            }
-          } catch {
-            // Tab may have been opened before extension reload; try next tab.
-          }
-        }
-
-        // Tier 2: Direct fallback fetch on www.reddit.com then old.reddit.com.
-        const fallbackUrls = [
-          `https://www.reddit.com${parsed.pathname}${parsed.search}`,
-          `https://old.reddit.com${parsed.pathname}${parsed.search}`
-        ];
-        let lastStatus = 0;
-        let lastRetry = '';
-        for (const candidateUrl of fallbackUrls) {
-          try {
-            const res = await fetchWithTimeout(candidateUrl, {
-              method: 'GET',
-              headers: { Accept: 'application/json' },
-              credentials: 'include'
-            });
-            lastStatus = res.status;
-            lastRetry = res.headers.get('retry-after') || '';
-            if (res.ok) {
-              const data = await res.json();
-              sendResponse({ ok: true, status: res.status, data, source: 'direct', hasRedditTab: tabs.length > 0 });
-              return;
-            }
-            if (res.status === 429 || res.status === 404) {
-              sendResponse({ ok: false, status: res.status, retryAfter: lastRetry, source: 'direct', hasRedditTab: tabs.length > 0 });
-              return;
-            }
-          } catch {
-            // Try next fallback host.
-          }
-        }
-
-        sendResponse({
-          ok: false,
-          status: lastStatus || 403,
-          retryAfter: lastRetry,
-          source: 'direct',
-          hasRedditTab: tabs.length > 0
-        });
+        sendResponse(await handleFetchListing(message));
       } catch (err) {
         sendResponse({ ok: false, status: 0, error: err?.message || 'Listing fetch failed.' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REDDROP_PREPARE_HARVEST_TAB') {
+    (async () => {
+      try {
+        sendResponse(await handlePrepareHarvestTab(message));
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'Failed to prepare Reddit tab.' });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'REDDROP_HARVEST_TAB') {
+    (async () => {
+      try {
+        sendResponse(await handleHarvestTab(message));
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || 'DOM harvest failed.' });
       }
     })();
     return true;

@@ -168,3 +168,28 @@ test('matchesMediaFilters classifies images, galleries, videos, and GIFs accurat
   assert.equal(Dedupe.matchesMediaFilters({}, gifItems, onlyGifs), true);
   assert.equal(Dedupe.matchesMediaFilters({}, vidItems, onlyGifs), false);
 });
+
+test('parseShredditHtmlPosts extracts images, galleries, videos, and pagination cursors from Shreddit HTML', () => {
+  const html = `
+    <shreddit-post id="t3_img1" post-type="image" content-href="https://i.redd.it/photo1.jpg"
+      permalink="/r/pics/comments/img1/sunset/" post-title="Golden sunset" subreddit-prefixed-name="r/pics">
+      <img src="https://preview.redd.it/photo1.jpg?width=640&amp;s=1" />
+    </shreddit-post>
+    <shreddit-post id="t3_ad99" promoted post-type="image" content-href="https://i.redd.it/ad.jpg"></shreddit-post>
+    <shreddit-post id="t3_vid2" post-type="video" content-href="https://v.redd.it/clip77"
+      permalink="/r/nature/comments/vid2/waves/" post-title="Ocean clip" subreddit-prefixed-name="r/nature">
+      <shreddit-player src="https://v.redd.it/clip77/HLSPlaylist.m3u8"></shreddit-player>
+    </shreddit-post>
+    <faceplate-partial src="/svc/shreddit/community-more-posts/hot/?after=dDNfYWJj&amp;name=pics&amp;feedLength=25"></faceplate-partial>
+  `;
+
+  const parsed = Dedupe.parseShredditHtmlPosts(html);
+  assert.equal(parsed.posts.length, 2);
+  assert.equal(parsed.posts[0].postId, 'img1');
+  assert.equal(parsed.posts[0].postType, 'image');
+  assert.equal(parsed.posts[0].contentHref, 'https://i.redd.it/photo1.jpg');
+  assert.equal(parsed.posts[1].postId, 'vid2');
+  assert.equal(parsed.posts[1].postType, 'video');
+  assert.ok(parsed.posts[1].videoUrls.includes('https://v.redd.it/clip77'));
+  assert.equal(parsed.after, 'dDNfYWJj');
+});

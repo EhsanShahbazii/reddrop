@@ -1,6 +1,9 @@
 (function initReddropContent() {
   'use strict';
 
+  if (globalThis.__reddropContentLoaded) return;
+  globalThis.__reddropContentLoaded = true;
+
   const Media = globalThis.ReddropMedia;
   if (!Media) return;
 
@@ -676,9 +679,15 @@
     const players = post.querySelectorAll('shreddit-player, shreddit-player-2, video');
     for (const el of players) {
       if (el.closest('shreddit-comment')) continue;
-      for (const attr of ['src', 'data-hls-url', 'data-dash-url']) {
+      for (const attr of ['src', 'data-hls-url', 'data-dash-url', 'poster']) {
         const val = el.getAttribute(attr);
-        if (val && !urls.includes(val)) urls.push(val);
+        if (!val) continue;
+        if (attr === 'poster') {
+          const pm = val.match(/https?:\/\/v\.redd\.it\/[a-zA-Z0-9_-]+/);
+          if (pm && !urls.includes(pm[0])) urls.push(pm[0]);
+        } else if (!urls.includes(val)) {
+          urls.push(val);
+        }
       }
       const packaged = el.getAttribute('packaged-media-json') || '';
       if (packaged) {
@@ -1287,6 +1296,65 @@
             sendResponse({ ok: true, status: res.status, data });
           } catch (err) {
             sendResponse({ ok: false, status: 0, error: err?.message || 'Tab fetch failed.' });
+          }
+        })();
+        return true;
+      }
+
+      if (message.type === 'REDDROP_DOM_HARVEST') {
+        (async () => {
+          try {
+            if (message.scroll) {
+              const prevY = window.scrollY;
+              const prevHeight = document.documentElement.scrollHeight;
+              window.scrollTo({ top: prevHeight, behavior: 'instant' });
+              await new Promise((resolve) => setTimeout(resolve, 1600));
+              const newHeight = document.documentElement.scrollHeight;
+              const moved = window.scrollY > prevY || newHeight > prevHeight;
+              if (!moved) {
+                await new Promise((resolve) => setTimeout(resolve, 900));
+              }
+            }
+
+            const bodyText = (document.body?.innerText || '').slice(0, 1200);
+            const isNsfwGate =
+              Boolean(document.querySelector('shreddit-async-loader[bundlename*="nsfw"], faceplate-dialog[open], [data-testid="over18-interstitial"]')) &&
+              document.querySelectorAll('shreddit-post, div.thing.link').length === 0;
+            const looksBlocked = !isNsfwGate &&
+              document.querySelectorAll('shreddit-post, div.thing.link').length === 0 &&
+              /you've been blocked|whoa there, pardner|over 18|must be 18\+/i.test(bodyText);
+
+            const harvested = [];
+            const elements = state.isOldReddit
+              ? Array.from(document.querySelectorAll('div.thing.link'))
+              : Array.from(document.querySelectorAll('shreddit-post'));
+
+            for (const el of elements) {
+              const info = state.isOldReddit
+                ? extractOldRedditPostInfo(el)
+                : extractShredditPostInfo(el);
+              if (!info || !info.postId) continue;
+              const resolved = Media.resolveFromDomFallback(info);
+              if (!resolved || !Array.isArray(resolved.images) || resolved.images.length === 0) continue;
+              harvested.push({
+                post: resolved.post,
+                domInfo: info,
+                images: resolved.images
+              });
+            }
+
+            sendResponse({
+              ok: true,
+              posts: harvested,
+              totalNodes: elements.length,
+              scrollHeight: document.documentElement.scrollHeight,
+              scrollY: window.scrollY,
+              isNsfwGate: isNsfwGate || /over 18|must be 18\+/i.test(bodyText) && elements.length === 0,
+              looksBlocked,
+              currentUrl: location.href
+            });
+          } catch (err) {
+            sendResponse({ ok: false, error: err?.message || 'DOM harvest failed.' });
           }
         })();
         return true;

@@ -224,7 +224,7 @@ async function savePrefs() {
   });
 }
 
-async function fetchListingPage(url, signal) {
+async function fetchListingPage(url, htmlPath, signal) {
   let attempt = 0;
   while (attempt < 2) {
     attempt += 1;
@@ -233,7 +233,8 @@ async function fetchListingPage(url, signal) {
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
       resPayload = await chrome.runtime.sendMessage({
         type: 'REDDROP_FETCH_LISTING',
-        url
+        url,
+        htmlPath
       });
     } else {
       const res = await fetch(url, {
@@ -244,6 +245,7 @@ async function fetchListingPage(url, signal) {
       resPayload = {
         ok: res.ok,
         status: res.status,
+        format: 'json',
         retryAfter: res.headers.get('retry-after') || '',
         data: res.ok ? await res.json() : null
       };
@@ -266,9 +268,227 @@ async function fetchListingPage(url, signal) {
       throw err;
     }
 
-    return resPayload.data;
+    return resPayload;
   }
   throw new Error('Reddit request failed after retry');
+}
+
+function buildHtmlListingPath({ subreddit, sort, time, after }) {
+  if (after) {
+    const params = new URLSearchParams({
+      after,
+      name: subreddit,
+      feedLength: '25'
+    });
+    if (sort === 'top') params.set('t', time || 'month');
+    return `/svc/shreddit/community-more-posts/${sort}/?${params.toString()}`;
+  }
+  return sort === 'top'
+    ? `/r/${subreddit}/top/?t=${encodeURIComponent(time || 'month')}`
+    : `/r/${subreddit}/${sort}/`;
+}
+
+async function processCandidatePost({
+  rawPost,
+  resolved,
+  targetCount,
+  filters,
+  skipDuplicates,
+  dedupeIndex,
+  seenRunPostIds,
+  signal
+}) {
+  if (!resolved || !resolved.post?.id || resolved.images.length === 0) return false;
+  const postId = resolved.post.id;
+  if (seenRunPostIds.has(postId)) return false;
+  seenRunPostIds.add(postId);
+
+  const mediaType = Dedupe.classifyPostMedia(rawPost || { is_gallery: resolved.images.length > 1 }, resolved.images);
+  if (!Dedupe.matchesMediaFilters(rawPost || { is_gallery: resolved.images.length > 1 }, resolved.images, filters)) {
+    runtime.stats.filtered += 1;
+    updateStatsUI();
+    return false;
+  }
+
+  const dedupeDecision = skipDuplicates
+    ? Dedupe.filterDuplicateItems({ postId, items: resolved.images, index: dedupeIndex })
+    : Dedupe.filterDuplicateItems({ postId, items: resolved.images, index: null });
+
+  if (dedupeDecision.action === 'skip-all') {
+    runtime.stats.skipped += 1;
+    updateStatsUI();
+    appendLog({
+      kind: 'duplicate',
+      title: resolved.post.title,
+      permalink: resolved.post.permalink,
+      detail: dedupeDecision.reason,
+      mediaType
+    });
+    return false;
+  }
+
+  setProgress(
+    runtime.stats.saved,
+    targetCount,
+    `Downloading (${mediaType}): ${(resolved.post.title || postId).slice(0, 56)}`
+  );
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'REDDROP_SAVE_POST',
+      post: resolved.post,
+      images: dedupeDecision.itemsToDownload
+    });
+
+    if (response && response.ok) {
+      runtime.stats.saved += 1;
+      updateStatsUI();
+
+      if (dedupeIndex) {
+        for (const downloadedItem of dedupeDecision.itemsToDownload) {
+          Dedupe.recordItemInIndex(
+            dedupeIndex,
+            postId,
+            downloadedItem.originalIndex,
+            downloadedItem.originalTotal,
+            '',
+            downloadedItem.candidates || []
+          );
+        }
+      }
+
+      appendLog({
+        kind: dedupeDecision.action === 'skip-partial' ? 'partial' : 'saved',
+        title: resolved.post.title,
+        permalink: resolved.post.permalink,
+        detail: dedupeDecision.action === 'skip-partial'
+          ? `Saved ${response.saved} new file${response.saved === 1 ? '' : 's'} (${dedupeDecision.skippedCount} duplicate${dedupeDecision.skippedCount === 1 ? '' : 's'} skipped)`
+          : (response.videoMutedFallback
+            ? 'Saved video (audio track could not be merged)'
+            : `Saved ${response.saved} file${response.saved === 1 ? '' : 's'}`),
+        mediaType
+      });
+    } else {
+      runtime.stats.failed += 1;
+      updateStatsUI();
+      appendLog({
+        kind: 'error',
+        title: resolved.post.title,
+        permalink: resolved.post.permalink,
+        detail: response?.error || 'Download failed',
+        mediaType
+      });
+    }
+  } catch (err) {
+    runtime.stats.failed += 1;
+    updateStatsUI();
+    appendLog({
+      kind: 'error',
+      title: resolved.post.title,
+      permalink: resolved.post.permalink,
+      detail: err?.message || 'Unexpected error',
+      mediaType
+    });
+  }
+
+  await delay(POST_GAP_MS, signal);
+  return true;
+}
+
+async function runLiveTabHarvest({
+  subreddit,
+  sort,
+  time,
+  targetCount,
+  filters,
+  skipDuplicates,
+  dedupeIndex,
+  seenRunPostIds,
+  signal
+}) {
+  setRunBadge('running', 'Live Tab');
+  setProgress(
+    runtime.stats.saved,
+    targetCount,
+    `Switching to live tab scroll mode on r/${subreddit} (avoids HTTP 403)…`
+  );
+
+  const prep = await chrome.runtime.sendMessage({
+    type: 'REDDROP_PREPARE_HARVEST_TAB',
+    subreddit,
+    sort,
+    time
+  });
+
+  if (!prep?.ok || typeof prep.tabId !== 'number') {
+    throw new Error(prep?.error || 'Could not open Reddit tab for live harvesting.');
+  }
+
+  let stagnantScrolls = 0;
+  let lastSeenCount = 0;
+  let firstPass = true;
+
+  while (runtime.stats.saved < targetCount && stagnantScrolls < 4 && !signal.aborted) {
+    await waitWhilePaused(signal);
+    if (signal.aborted) break;
+
+    const harvestRes = await chrome.runtime.sendMessage({
+      type: 'REDDROP_HARVEST_TAB',
+      tabId: prep.tabId,
+      scroll: !firstPass
+    });
+    firstPass = false;
+
+    if (!harvestRes?.ok) {
+      throw new Error(harvestRes?.error || 'Lost connection to the Reddit tab.');
+    }
+
+    if (harvestRes.isNsfwGate || (harvestRes.looksBlocked && harvestRes.totalNodes === 0)) {
+      setRunBadge('paused', 'Waiting…');
+      setProgress(
+        runtime.stats.saved,
+        targetCount,
+        'Confirm 18+ or sign in on the open Reddit tab — downloading will resume automatically.'
+      );
+      await delay(2200, signal);
+      continue;
+    }
+
+    setRunBadge('running', 'Live Tab');
+
+    const posts = Array.isArray(harvestRes.posts) ? harvestRes.posts : [];
+    for (const entry of posts) {
+      if (runtime.stats.saved >= targetCount || signal.aborted) break;
+      await waitWhilePaused(signal);
+      if (signal.aborted) break;
+
+      await processCandidatePost({
+        rawPost: { is_gallery: entry.domInfo?.postType === 'gallery' },
+        resolved: { post: entry.post, images: entry.images },
+        targetCount,
+        filters,
+        skipDuplicates,
+        dedupeIndex,
+        seenRunPostIds,
+        signal
+      });
+    }
+
+    if (seenRunPostIds.size > lastSeenCount) {
+      lastSeenCount = seenRunPostIds.size;
+      stagnantScrolls = 0;
+    } else {
+      stagnantScrolls += 1;
+    }
+
+    if (runtime.stats.saved < targetCount && stagnantScrolls < 4 && !signal.aborted) {
+      setProgress(
+        runtime.stats.saved,
+        targetCount,
+        `Scrolling r/${subreddit} for more posts (${seenRunPostIds.size} scanned)…`
+      );
+    }
+  }
 }
 
 function syncSortSegmented(sortVal) {
@@ -387,118 +607,89 @@ async function startBulkDownload() {
         after,
         limit: 100
       });
+      const htmlPath = buildHtmlListingPath({
+        subreddit: parsed.subreddit,
+        sort,
+        time,
+        after
+      });
 
       setProgress(runtime.stats.saved, targetCount, `Fetching r/${parsed.subreddit} (${sort}) — page ${page}…`);
-      const payload = await fetchListingPage(listingUrl, signal);
-      const children = payload?.data?.children;
-      if (!Array.isArray(children) || children.length === 0) break;
 
-      after = payload?.data?.after || '';
-
-      for (const child of children) {
-        if (runtime.stats.saved >= targetCount || signal.aborted) break;
-        await waitWhilePaused(signal);
-        if (signal.aborted) break;
-
-        const rawPost = child?.data;
-        if (!rawPost || rawPost.stickied && page === 1 && !rawPost.url) continue;
-
-        const resolved = Media.resolvePostFromJson(rawPost);
-        if (!resolved || !resolved.post?.id) continue;
-
-        const postId = resolved.post.id;
-        if (seenRunPostIds.has(postId)) continue;
-        seenRunPostIds.add(postId);
-
-        const mediaType = Dedupe.classifyPostMedia(rawPost, resolved.images);
-        if (!Dedupe.matchesMediaFilters(rawPost, resolved.images, filters)) {
-          runtime.stats.filtered += 1;
-          updateStatsUI();
-          continue;
-        }
-
-        const dedupeDecision = skipDuplicates
-          ? Dedupe.filterDuplicateItems({ postId, items: resolved.images, index: dedupeIndex })
-          : Dedupe.filterDuplicateItems({ postId, items: resolved.images, index: null });
-
-        if (dedupeDecision.action === 'skip-all') {
-          runtime.stats.skipped += 1;
-          updateStatsUI();
+      let pageRes;
+      try {
+        pageRes = await fetchListingPage(listingUrl, htmlPath, signal);
+      } catch (fetchErr) {
+        // Automatic fallback: when Reddit blocks API/fetch requests with 403, switch to live tab scroll harvesting!
+        if (fetchErr?.status === 403 && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
           appendLog({
-            kind: 'duplicate',
-            title: resolved.post.title,
-            permalink: resolved.post.permalink,
-            detail: dedupeDecision.reason,
-            mediaType
+            kind: 'partial',
+            title: `r/${parsed.subreddit}`,
+            permalink: `/r/${parsed.subreddit}/`,
+            detail: 'Reddit blocked background fetch (HTTP 403) — switched to live Reddit tab scroll mode',
+            mediaType: 'LIVE'
           });
-          continue;
+          await runLiveTabHarvest({
+            subreddit: parsed.subreddit,
+            sort,
+            time,
+            targetCount,
+            filters,
+            skipDuplicates,
+            dedupeIndex,
+            seenRunPostIds,
+            signal
+          });
+          break;
         }
+        throw fetchErr;
+      }
 
-        setProgress(
-          runtime.stats.saved,
-          targetCount,
-          `Downloading (${mediaType}): ${resolved.post.title.slice(0, 56)}`
-        );
+      if (pageRes.format === 'html' && typeof pageRes.html === 'string') {
+        const parsedHtml = Dedupe.parseShredditHtmlPosts(pageRes.html);
+        if (parsedHtml.posts.length === 0) break;
+        after = parsedHtml.after || '';
 
-        try {
-          const response = await chrome.runtime.sendMessage({
-            type: 'REDDROP_SAVE_POST',
-            post: resolved.post,
-            images: dedupeDecision.itemsToDownload
-          });
-
-          if (response && response.ok) {
-            runtime.stats.saved += 1;
-            updateStatsUI();
-
-            if (dedupeIndex) {
-              for (const downloadedItem of dedupeDecision.itemsToDownload) {
-                Dedupe.recordItemInIndex(
-                  dedupeIndex,
-                  postId,
-                  downloadedItem.originalIndex,
-                  downloadedItem.originalTotal,
-                  '',
-                  downloadedItem.candidates || []
-                );
-              }
-            }
-
-            appendLog({
-              kind: dedupeDecision.action === 'skip-partial' ? 'partial' : 'saved',
-              title: resolved.post.title,
-              permalink: resolved.post.permalink,
-              detail: dedupeDecision.action === 'skip-partial'
-                ? `Saved ${response.saved} new file${response.saved === 1 ? '' : 's'} (${dedupeDecision.skippedCount} duplicate${dedupeDecision.skippedCount === 1 ? '' : 's'} skipped)`
-                : (response.videoMutedFallback
-                  ? 'Saved video (audio track could not be merged)'
-                  : `Saved ${response.saved} file${response.saved === 1 ? '' : 's'}`),
-              mediaType
-            });
-          } else {
-            runtime.stats.failed += 1;
-            updateStatsUI();
-            appendLog({
-              kind: 'error',
-              title: resolved.post.title,
-              permalink: resolved.post.permalink,
-              detail: response?.error || 'Download failed',
-              mediaType
-            });
-          }
-        } catch (err) {
-          runtime.stats.failed += 1;
-          updateStatsUI();
-          appendLog({
-            kind: 'error',
-            title: resolved.post.title,
-            permalink: resolved.post.permalink,
-            detail: err?.message || 'Unexpected error',
-            mediaType
+        for (const info of parsedHtml.posts) {
+          if (runtime.stats.saved >= targetCount || signal.aborted) break;
+          await waitWhilePaused(signal);
+          if (signal.aborted) break;
+          const resolved = Media.resolveFromDomFallback(info);
+          await processCandidatePost({
+            rawPost: { is_gallery: info.postType === 'gallery' },
+            resolved,
+            targetCount,
+            filters,
+            skipDuplicates,
+            dedupeIndex,
+            seenRunPostIds,
+            signal
           });
         }
+      } else {
+        const children = pageRes.data?.data?.children;
+        if (!Array.isArray(children) || children.length === 0) break;
+        after = pageRes.data?.data?.after || '';
 
-        await delay(POST_GAP_MS, signal);
+        for (const child of children) {
+          if (runtime.stats.saved >= targetCount || signal.aborted) break;
+          await waitWhilePaused(signal);
+          if (signal.aborted) break;
+
+          const rawPost = child?.data;
+          if (!rawPost || (rawPost.stickied && page === 1 && !rawPost.url)) continue;
+          const resolved = Media.resolvePostFromJson(rawPost);
+          await processCandidatePost({
+            rawPost,
+            resolved,
+            targetCount,
+            filters,
+            skipDuplicates,
+            dedupeIndex,
+            seenRunPostIds,
+            signal
+          });
+        }
       }
 
       if (!after) break;
