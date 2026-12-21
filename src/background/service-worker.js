@@ -701,7 +701,18 @@ async function handlePrepareHarvestTab(message) {
   }
 
   let tab = matching[0] || null;
-  if (!tab) {
+  if (!tab && typeof message.reuseTabId === 'number' && typeof chrome.tabs.update === 'function') {
+    try {
+      const reused = await chrome.tabs.update(message.reuseTabId, { url: targetUrl });
+      if (reused && typeof reused.id === 'number') {
+        tab = reused;
+        await waitForTabComplete(tab.id, 18000);
+        await delay(1400);
+      }
+    } catch {
+      tab = null;
+    }
+  } else if (!tab) {
     tab = await chrome.tabs.create({ url: targetUrl, active: true });
     await waitForTabComplete(tab.id, 18000);
     await delay(1400);
@@ -717,6 +728,12 @@ async function handlePrepareHarvestTab(message) {
       await waitForTabComplete(tab.id, 18000);
       await delay(1400);
     }
+  }
+
+  if (!tab) {
+    tab = await chrome.tabs.create({ url: targetUrl, active: true });
+    await waitForTabComplete(tab.id, 18000);
+    await delay(1400);
   }
 
   await ensureContentScriptInjected(tab.id);

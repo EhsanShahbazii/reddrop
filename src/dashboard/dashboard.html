@@ -21,7 +21,7 @@
             <span class="dot yellow"></span>
             <span class="dot green"></span>
           </div>
-          <span class="version-pill">v1.4.2</span>
+          <span class="version-pill">v1.5.0</span>
         </div>
 
         <div class="sidebar-brand">
@@ -82,12 +82,12 @@
         <div class="field">
           <label class="field-label" for="limitInput">Posts to Download</label>
           <div class="limit-row">
-            <input id="limitInput" class="text-input lg-glass-well limit-input" type="number" min="1" max="2000" value="25">
+            <input id="limitInput" class="text-input lg-glass-well limit-input" type="number" min="1" max="5000" value="25">
             <div class="quick-pills" role="group" aria-label="Quick post counts">
-              <button type="button" class="lg-btn-glass pill-btn" data-limit="25">25</button>
-              <button type="button" class="lg-btn-glass pill-btn" data-limit="100">100</button>
+              <button type="button" class="lg-btn-glass pill-btn" data-limit="50">50</button>
               <button type="button" class="lg-btn-glass pill-btn" data-limit="250">250</button>
               <button type="button" class="lg-btn-glass pill-btn" data-limit="500">500</button>
+              <button type="button" class="lg-btn-glass pill-btn" data-limit="1000">1000</button>
             </div>
           </div>
         </div>
@@ -140,6 +140,14 @@
           <label class="toggle-row" for="optOrganizeSub">
             <span>Sort into subreddit folders</span>
             <input id="optOrganizeSub" class="lg-switch" type="checkbox" switch checked>
+          </label>
+          <label class="toggle-row" for="optCrawlAuthors" title="Collect every unique post author from this subreddit and automatically crawl their profiles for more media posts">
+            <span>Deep crawl post authors</span>
+            <input id="optCrawlAuthors" class="lg-switch" type="checkbox" switch>
+          </label>
+          <label id="sameSubRow" class="toggle-row" for="optSameSubOnly" hidden>
+            <span>Only posts in this subreddit</span>
+            <input id="optSameSubOnly" class="lg-switch" type="checkbox" switch>
           </label>
         </div>
 

@@ -17,9 +17,11 @@ const DEFAULT_PREFS = {
   videos: true,
   gifs: true,
   skipDuplicates: true,
-  includeLedger: false
+  includeLedger: false,
+  crawlAuthors: false,
+  sameSubOnly: false
 };
-const MAX_LIMIT = 2000;
+const MAX_LIMIT = 5000;
 const AUTO_FEED_PLAN = [
   { sort: 'hot', time: 'month', label: 'Hot' },
   { sort: 'new', time: 'month', label: 'New' },
@@ -63,6 +65,9 @@ const runtime = {
   folderScanOk: false,
   lastSubreddit: '',
   lastTarget: null,
+  discoveredAuthors: [],
+  seenAuthors: new Set(),
+  harvestTabId: null,
   stats: { saved: 0, skipped: 0, filtered: 0, failed: 0 }
 };
 
@@ -266,7 +271,9 @@ async function savePrefs() {
     videos: $('fltVideos').checked,
     gifs: $('fltGifs').checked,
     skipDuplicates: $('optSkipDuplicates').checked,
-    includeLedger: $('optIncludeLedger').checked
+    includeLedger: $('optIncludeLedger').checked,
+    crawlAuthors: $('optCrawlAuthors').checked,
+    sameSubOnly: $('optSameSubOnly').checked
   };
   await chrome.storage.local.set({
     [DASHBOARD_PREFS_KEY]: prefs,
@@ -486,6 +493,16 @@ function buildHtmlListingPath({ kind = 'subreddit', name = '', subreddit = '', s
     : `/r/${targetName}/${sort}/`;
 }
 
+function recordDiscoveredAuthor(resolved, collectAuthors) {
+  if (!collectAuthors) return;
+  const author = resolved?.post?.author;
+  if (typeof author !== 'string' || !author) return;
+  const key = author.toLowerCase();
+  if (runtime.seenAuthors.has(key)) return;
+  runtime.seenAuthors.add(key);
+  runtime.discoveredAuthors.push(author);
+}
+
 async function processCandidatePost({
   rawPost,
   resolved,
@@ -494,12 +511,22 @@ async function processCandidatePost({
   skipDuplicates,
   dedupeIndex,
   seenRunPostIds,
+  collectAuthors = false,
+  sameSubFilter = '',
   signal
 }) {
-  if (!resolved || !resolved.post?.id || resolved.images.length === 0) return false;
+  if (!resolved || !resolved.post?.id) return false;
+  recordDiscoveredAuthor(resolved, collectAuthors);
+  if (resolved.images.length === 0) return false;
   const postId = resolved.post.id;
   if (seenRunPostIds.has(postId)) return false;
   seenRunPostIds.add(postId);
+
+  if (sameSubFilter && (resolved.post.subreddit || '').toLowerCase() !== sameSubFilter) {
+    runtime.stats.filtered += 1;
+    updateStatsUI();
+    return false;
+  }
 
   const mediaType = Dedupe.classifyPostMedia(rawPost || { is_gallery: resolved.images.length > 1 }, resolved.images);
   if (!Dedupe.matchesMediaFilters(rawPost || { is_gallery: resolved.images.length > 1 }, resolved.images, filters)) {
@@ -632,6 +659,9 @@ async function runLiveTabHarvest({
   skipDuplicates,
   dedupeIndex,
   seenRunPostIds,
+  collectAuthors = false,
+  sameSubFilter = '',
+  reuseSingleTab = false,
   signal
 }) {
   const targetName = name || subreddit;
@@ -650,12 +680,14 @@ async function runLiveTabHarvest({
     subreddit: kind === 'subreddit' ? targetName : '',
     sort,
     time,
-    forceNavigate
+    forceNavigate,
+    reuseTabId: reuseSingleTab && typeof runtime.harvestTabId === 'number' ? runtime.harvestTabId : null
   });
 
   if (!prep?.ok || typeof prep.tabId !== 'number') {
     throw new Error(prep?.error || 'Could not open Reddit tab for live harvesting.');
   }
+  runtime.harvestTabId = prep.tabId;
 
   let stagnantScrolls = 0;
   let lastSeenCount = 0;
@@ -703,6 +735,8 @@ async function runLiveTabHarvest({
         skipDuplicates,
         dedupeIndex,
         seenRunPostIds,
+        collectAuthors,
+        sameSubFilter,
         signal
       });
     }
@@ -729,6 +763,7 @@ function syncAutoCycleUI() {
   $('sortSegmented').classList.toggle('is-auto', auto);
   $('autoCycleHint').hidden = !auto;
   $('timeField').hidden = auto || $('sortSelect').value !== 'top';
+  $('sameSubRow').hidden = !$('optCrawlAuthors').checked;
 }
 
 function syncSortSegmented(sortVal) {
@@ -748,6 +783,8 @@ function setRunningControls(isRunning) {
   $('stopBtn').hidden = !isRunning;
   $('subredditInput').disabled = isRunning;
   $('optAutoCycle').disabled = isRunning;
+  $('optCrawlAuthors').disabled = isRunning;
+  $('optSameSubOnly').disabled = isRunning;
   $('sortSelect').disabled = isRunning;
   $('timeSelect').disabled = isRunning;
   $('limitInput').disabled = isRunning;
@@ -810,8 +847,13 @@ async function startBulkDownload(mode = 'folder') {
   const time = $('timeSelect').value;
   const skipDuplicates = runtime.mode === 'folder' && $('optSkipDuplicates').checked;
   const includeLedger = $('optIncludeLedger').checked;
+  const crawlAuthors = !isUserTarget && $('optCrawlAuthors').checked;
+  const sameSubFilter = crawlAuthors && $('optSameSubOnly').checked ? parsed.name.toLowerCase() : '';
 
   runtime.remotePostedIds = new Set();
+  runtime.discoveredAuthors = [];
+  runtime.seenAuthors = new Set();
+  runtime.harvestTabId = null;
 
   // Request permission FIRST (before any other await) so Chrome keeps the click gesture.
   let folderScan = { ok: false, perm: 'none', entries: [] };
@@ -913,11 +955,22 @@ async function startBulkDownload(mode = 'folder') {
   const seenRunPostIds = new Set();
   const maxPagesPerFeed = Math.max(25, Math.ceil(targetCount * 0.45));
 
-  try {
-    for (let feedIdx = 0; feedIdx < feedPlan.length; feedIdx += 1) {
+  const crawlTargetFeeds = async ({
+    target,
+    feedList,
+    collectAuthors = false,
+    filterSubLower = '',
+    reuseSingleTab = false,
+    maxPages = 25,
+    logPrefix = ''
+  }) => {
+    const isTargetUser = target.kind === 'user';
+    const label = target.kind === 'user' ? `u/${target.name}` : `r/${target.name}`;
+
+    for (let feedIdx = 0; feedIdx < feedList.length; feedIdx += 1) {
       if (runtime.stats.saved >= targetCount || signal.aborted) break;
-      const feed = feedPlan[feedIdx];
-      const forceNav = autoCycle && feedIdx > 0;
+      const feed = feedList[feedIdx];
+      const forceNav = reuseSingleTab || (autoCycle && feedIdx > 0);
       const seenHtmlUrls = new Set();
       const seenCursors = new Set();
       let after = '';
@@ -926,42 +979,46 @@ async function startBulkDownload(mode = 'folder') {
       let stalePages = 0;
       let page = 0;
 
-      if (feedPlan.length > 1) {
+      if (feedList.length > 1 || logPrefix) {
         appendLog({
           kind: 'partial',
-          title: `${targetLabel} — ${feed.label}`,
-          permalink: isUserTarget
-            ? `/user/${parsed.name}/submitted/?sort=${feed.sort}${feed.sort === 'top' ? `&t=${feed.time}` : ''}`
+          title: logPrefix ? `${logPrefix} — ${label} (${feed.label})` : `${label} — ${feed.label}`,
+          permalink: isTargetUser
+            ? `/user/${target.name}/submitted/?sort=${feed.sort}${feed.sort === 'top' ? `&t=${feed.time}` : ''}`
             : (feed.sort === 'top'
-              ? `/r/${parsed.name}/top/?t=${feed.time}`
-              : `/r/${parsed.name}/${feed.sort}/`),
-          detail: `Feed ${feedIdx + 1} of ${feedPlan.length} (${runtime.stats.saved}/${targetCount} new collected, ${runtime.stats.skipped} skipped)`,
-          mediaType: 'FEED'
+              ? `/r/${target.name}/top/?t=${feed.time}`
+              : `/r/${target.name}/${feed.sort}/`),
+          detail: `Feed ${feedIdx + 1}/${feedList.length} · ${runtime.stats.saved}/${targetCount} collected${collectAuthors ? ` · ${runtime.discoveredAuthors.length} authors` : ''}`,
+          mediaType: isTargetUser ? 'USER' : 'FEED'
         });
       }
 
-      while (runtime.stats.saved < targetCount && page < maxPagesPerFeed && !signal.aborted) {
+      while (runtime.stats.saved < targetCount && page < maxPages && !signal.aborted) {
         await waitWhilePaused(signal);
         if (signal.aborted) break;
 
         page += 1;
         const listingUrl = Dedupe.buildTargetJsonUrl({
-          kind: parsed.kind,
-          name: parsed.name,
+          kind: target.kind,
+          name: target.name,
           sort: feed.sort,
           time: feed.time,
           after,
           limit: 100
         });
         const htmlPath = nextHtmlPath || buildHtmlListingPath({
-          kind: parsed.kind,
-          name: parsed.name,
+          kind: target.kind,
+          name: target.name,
           sort: feed.sort,
           time: feed.time,
           after
         });
 
-        setProgress(runtime.stats.saved, targetCount, `[${feed.label}] Fetching ${targetLabel} — page ${page}…`);
+        setProgress(
+          runtime.stats.saved,
+          targetCount,
+          `[${feed.label}] Fetching ${label} — page ${page}${collectAuthors ? ` (${runtime.discoveredAuthors.length} authors found)` : ''}…`
+        );
 
         let pageRes;
         try {
@@ -969,8 +1026,8 @@ async function startBulkDownload(mode = 'folder') {
         } catch (fetchErr) {
           if (fetchErr?.status === 403 && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
             await runLiveTabHarvest({
-              kind: parsed.kind,
-              name: parsed.name,
+              kind: target.kind,
+              name: target.name,
               sort: feed.sort,
               time: feed.time,
               feedLabel: feed.label,
@@ -980,6 +1037,9 @@ async function startBulkDownload(mode = 'folder') {
               skipDuplicates,
               dedupeIndex,
               seenRunPostIds,
+              collectAuthors,
+              sameSubFilter: filterSubLower,
+              reuseSingleTab,
               signal
             });
             break;
@@ -1007,16 +1067,14 @@ async function startBulkDownload(mode = 'folder') {
               skipDuplicates,
               dedupeIndex,
               seenRunPostIds,
+              collectAuthors,
+              sameSubFilter: filterSubLower,
               signal
             });
           }
 
           const newPostsThisPage = seenRunPostIds.size - beforeSeen;
-          if (newPostsThisPage === 0) {
-            stalePages += 1;
-          } else {
-            stalePages = 0;
-          }
+          stalePages = newPostsThisPage === 0 ? stalePages + 1 : 0;
 
           const nextUrlCandidate = parsedHtml.nextUrl || '';
           const nextCursorCandidate = parsedHtml.after || '';
@@ -1026,8 +1084,8 @@ async function startBulkDownload(mode = 'folder') {
           if (stalePages >= 2 || repeatedUrl || repeatedCursor || (!nextUrlCandidate && !nextCursorCandidate)) {
             if (runtime.stats.saved < targetCount && !signal.aborted && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
               await runLiveTabHarvest({
-                kind: parsed.kind,
-                name: parsed.name,
+                kind: target.kind,
+                name: target.name,
                 sort: feed.sort,
                 time: feed.time,
                 feedLabel: feed.label,
@@ -1037,6 +1095,9 @@ async function startBulkDownload(mode = 'folder') {
                 skipDuplicates,
                 dedupeIndex,
                 seenRunPostIds,
+                collectAuthors,
+                sameSubFilter: filterSubLower,
+                reuseSingleTab,
                 signal
               });
             }
@@ -1072,13 +1133,14 @@ async function startBulkDownload(mode = 'folder') {
               skipDuplicates,
               dedupeIndex,
               seenRunPostIds,
+              collectAuthors,
+              sameSubFilter: filterSubLower,
               signal
             });
           }
 
           const newPostsThisPage = seenRunPostIds.size - beforeSeen;
-          if (newPostsThisPage === 0) stalePages += 1;
-          else stalePages = 0;
+          stalePages = newPostsThisPage === 0 ? stalePages + 1 : 0;
 
           if (!nextAfter || seenCursors.has(nextAfter) || stalePages >= 3) break;
           seenCursors.add(nextAfter);
@@ -1086,6 +1148,60 @@ async function startBulkDownload(mode = 'folder') {
         }
 
         await delay(REQUEST_GAP_MS, signal);
+      }
+    }
+  };
+
+  try {
+    // Phase 1: Crawl primary subreddit or user profile.
+    await crawlTargetFeeds({
+      target: parsed,
+      feedList: feedPlan,
+      collectAuthors: crawlAuthors,
+      filterSubLower: '',
+      reuseSingleTab: false,
+      maxPages: maxPagesPerFeed
+    });
+
+    // Phase 2: Recursive deep crawl over every unique author discovered in Phase 1.
+    if (crawlAuthors && runtime.discoveredAuthors.length > 0 && runtime.stats.saved < targetCount && !signal.aborted) {
+      const authorFeedList = autoCycle
+        ? [
+          { sort: 'new', time: 'month', label: 'New' },
+          { sort: 'top', time: 'all', label: 'Top · All Time' }
+        ]
+        : [{ sort, time, label: sort === 'top' ? `Top · ${time}` : sort.charAt(0).toUpperCase() + sort.slice(1) }];
+
+      appendLog({
+        kind: 'partial',
+        title: `Deep crawling ${runtime.discoveredAuthors.length} discovered authors`,
+        permalink: targetBasePath,
+        detail: sameSubFilter ? `Filtering to posts inside ${targetLabel}` : 'Collecting all media posts from each author',
+        mediaType: 'CRAWL'
+      });
+
+      for (let ai = 0; ai < runtime.discoveredAuthors.length; ai += 1) {
+        if (runtime.stats.saved >= targetCount || signal.aborted) break;
+        const author = runtime.discoveredAuthors[ai];
+        try {
+          await crawlTargetFeeds({
+            target: { kind: 'user', name: author },
+            feedList: authorFeedList,
+            collectAuthors: false,
+            filterSubLower: sameSubFilter,
+            reuseSingleTab: true,
+            maxPages: 12,
+            logPrefix: `Author ${ai + 1}/${runtime.discoveredAuthors.length}`
+          });
+        } catch (authorErr) {
+          appendLog({
+            kind: 'error',
+            title: `u/${author}`,
+            permalink: `/user/${author}/submitted/`,
+            detail: authorErr?.message || 'Skipped author (unavailable or blocked)',
+            mediaType: 'USER'
+          });
+        }
       }
     }
 
@@ -1166,6 +1282,8 @@ async function init() {
     $('fltGifs').checked = prefs.gifs !== false;
     $('optSkipDuplicates').checked = prefs.skipDuplicates !== false;
     $('optIncludeLedger').checked = Boolean(prefs.includeLedger);
+    $('optCrawlAuthors').checked = Boolean(prefs.crawlAuthors);
+    $('optSameSubOnly').checked = Boolean(prefs.sameSubOnly);
     $('optOrganizeSub').checked = Boolean(stored.organizeBySubreddit);
   }
 
@@ -1204,6 +1322,11 @@ async function init() {
     savePrefs();
   });
 
+  $('optCrawlAuthors').addEventListener('change', () => {
+    syncAutoCycleUI();
+    savePrefs();
+  });
+
   $('openRedditTabBtn').addEventListener('click', async () => {
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
       const target = runtime.lastTarget || Dedupe.parseTargetInput($('subredditInput').value);
@@ -1236,7 +1359,7 @@ async function init() {
     });
   }
 
-  for (const id of ['subredditInput', 'timeSelect', 'limitInput', 'fltImages', 'fltGalleries', 'fltVideos', 'fltGifs', 'optSkipDuplicates', 'optIncludeLedger', 'optOrganizeSub']) {
+  for (const id of ['subredditInput', 'timeSelect', 'limitInput', 'fltImages', 'fltGalleries', 'fltVideos', 'fltGifs', 'optSkipDuplicates', 'optIncludeLedger', 'optCrawlAuthors', 'optSameSubOnly', 'optOrganizeSub']) {
     $(id).addEventListener('change', () => savePrefs());
   }
 

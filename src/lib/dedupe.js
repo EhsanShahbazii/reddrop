@@ -513,6 +513,7 @@
       const subreddit = (extractXmlAttr(attrs, 'subreddit-prefixed-name') || extractXmlAttr(attrs, 'subreddit-name') || '')
         .replace(/^\/?r\//i, '')
         .trim();
+      const author = extractXmlAttr(attrs, 'author').replace(/^\/?(?:u|user)\//i, '').trim();
 
       const hasGallery = /<gallery-carousel\b/i.test(inner) || postType === 'gallery' || /\/gallery\/[a-z0-9]+/i.test(contentHref);
       const videoUrls = [];
@@ -556,6 +557,7 @@
         permalink,
         title,
         subreddit,
+        author,
         isCrosspost: /\bcrosspost-origin\b/i.test(attrs) || postType === 'crosspost',
         mediaUrls,
         videoUrls,

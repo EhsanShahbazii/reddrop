@@ -379,6 +379,44 @@ test('resolveFromDomFallback collapses slug-v0, raw, jpeg, and blurred duplicate
   assert.equal(resolved.images[0].candidates[0], 'https://i.redd.it/abc123def.jpeg');
 });
 
+test('resolvePostFromJson and resolveFromDomFallback extract valid authors and ignore deleted/AutoModerator', () => {
+  const fromJson = Media.resolvePostFromJson({
+    id: 'auth1',
+    title: 'Portrait',
+    subreddit: 'photography',
+    author: 'Sample_Photographer',
+    post_hint: 'image',
+    url_overridden_by_dest: 'https://i.redd.it/auth1.jpg'
+  });
+  assert.equal(fromJson.post.author, 'Sample_Photographer');
+
+  const deletedJson = Media.resolvePostFromJson({
+    id: 'auth2',
+    title: 'Old',
+    subreddit: 'photography',
+    author: '[deleted]',
+    post_hint: 'image',
+    url_overridden_by_dest: 'https://i.redd.it/auth2.jpg'
+  });
+  assert.equal(deletedJson.post.author, '');
+
+  const botDom = Media.resolveFromDomFallback({
+    postId: 'auth3',
+    subreddit: 'photography',
+    author: 'AutoModerator',
+    mediaUrls: ['https://i.redd.it/auth3.jpg']
+  });
+  assert.equal(botDom.post.author, '');
+
+  const validDom = Media.resolveFromDomFallback({
+    postId: 'auth4',
+    subreddit: 'photography',
+    author: 'u/Lens_Artist',
+    mediaUrls: ['https://i.redd.it/auth4.jpg']
+  });
+  assert.equal(validDom.post.author, 'Lens_Artist');
+});
+
 test('needsJsonLookup skips network lookup only for direct single-image posts', () => {
   assert.equal(
     Media.needsJsonLookup({

@@ -770,6 +770,7 @@
     );
     const title = Media.decodeHtmlEntities(post.getAttribute('post-title') || '');
     const subreddit = Media.cleanSubredditName(post.getAttribute('subreddit-prefixed-name') || post.getAttribute('subreddit-name') || '');
+    const author = (post.getAttribute('author') || '').replace(/^\/?(?:u|user)\//i, '').trim();
     const isCrosspost = Boolean(
       post.hasAttribute('crosspost-origin') ||
       post.querySelector('shreddit-post') ||
@@ -816,6 +817,7 @@
       permalink,
       title,
       subreddit,
+      author,
       isCrosspost,
       mediaUrls,
       videoUrls,

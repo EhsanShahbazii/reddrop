@@ -619,6 +619,16 @@
     return raw.trim().replace(/^t3_/i, '');
   }
 
+  function cleanAuthorName(raw) {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.trim().replace(/^\/?(?:u|user)\//i, '').replace(/\/+$/, '');
+    if (!cleaned) return '';
+    const lower = cleaned.toLowerCase();
+    if (lower === '[deleted]' || lower === 'automoderator' || lower === 'deleted') return '';
+    if (!/^[a-zA-Z0-9_-]{3,20}$/.test(cleaned)) return '';
+    return cleaned;
+  }
+
   function resolvePostFromJson(jsonPayload) {
     const post = unwrapPostObject(jsonPayload);
     if (!post) return null;
@@ -629,6 +639,7 @@
         id: cleanPostId(post.id || post.name || ''),
         title: decodeHtmlEntities(post.title || ''),
         subreddit: cleanSubredditName(post.subreddit_name_prefixed || post.subreddit || ''),
+        author: cleanAuthorName(post.author || ''),
         permalink: typeof post.permalink === 'string' ? post.permalink : ''
       },
       images
@@ -655,6 +666,7 @@
       id: cleanPostId(domInfo.postId || ''),
       title: decodeHtmlEntities(domInfo.title || ''),
       subreddit: cleanSubredditName(domInfo.subreddit || ''),
+      author: cleanAuthorName(domInfo.author || ''),
       permalink: typeof domInfo.permalink === 'string' ? domInfo.permalink : ''
     };
 

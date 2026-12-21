@@ -4,6 +4,13 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-22
+
+### Added
+- **Deep crawl post authors** — New toggle in the Bulk Dashboard discovers every unique post author while scanning a subreddit (including authors of already-saved posts) and automatically crawls each author's `/user/<author>/submitted/` profile recursively to gather far more media posts without typing usernames manually.
+- Optional **Only posts in this subreddit** filter when deep-crawling authors (off by default to collect all media from each author).
+- Reuses a single browser tab during live-tab author crawling (`reuseTabId`) instead of opening dozens of tabs, and raises the post limit to `5,000`.
+
 ## [1.4.2] - 2026-12-22
 
 ### Added

@@ -340,3 +340,16 @@ test('parseTargetInput and buildTargetJsonUrl support both subreddits and user p
     'https://www.reddit.com/r/photography/new.json?raw_json=1&limit=25'
   );
 });
+
+test('parseShredditHtmlPosts extracts author attribute for deep author crawling', () => {
+  const html = `
+    <shreddit-post id="t3_a1" author="Sample_Creator" post-type="image"
+      content-href="https://i.redd.it/a1.jpg"
+      permalink="/r/photography/comments/a1/shot/" post-title="Shot" subreddit-prefixed-name="r/photography">
+      <img src="https://i.redd.it/a1.jpg" />
+    </shreddit-post>
+  `;
+  const parsed = Dedupe.parseShredditHtmlPosts(html);
+  assert.equal(parsed.posts.length, 1);
+  assert.equal(parsed.posts[0].author, 'Sample_Creator');
+});
