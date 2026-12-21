@@ -21,7 +21,7 @@
             <span class="dot yellow"></span>
             <span class="dot green"></span>
           </div>
-          <span class="version-pill">v1.3.2</span>
+          <span class="version-pill">v1.3.3</span>
         </div>
 
         <div class="sidebar-brand">
@@ -109,10 +109,10 @@
 
         <div class="divider"></div>
 
-        <div class="dedupe-card lg-glass-well">
+        <div id="dedupeCard" class="dedupe-card lg-glass-well needs-link">
           <div class="dedupe-status">
-            <strong id="folderStatusLabel">Chrome Downloads scan active</strong>
-            <span id="folderStatusDetail" class="dedupe-detail">Link Downloads/Reddrop to also skip copied files.</span>
+            <strong id="folderStatusLabel">Link folder for exact check</strong>
+            <span id="folderStatusDetail" class="dedupe-detail">Select Downloads/Reddrop once so only files actually in the folder are skipped.</span>
           </div>
           <div class="dedupe-actions">
             <button id="linkFolderBtn" class="lg-btn-glass small-btn" type="button">Link Folder</button>
@@ -123,7 +123,7 @@
 
         <div class="toggles">
           <label class="toggle-row" for="optSkipDuplicates">
-            <span>Skip existing duplicates</span>
+            <span>Skip files already in folder</span>
             <input id="optSkipDuplicates" class="lg-switch" type="checkbox" switch checked>
           </label>
           <label class="toggle-row" for="optIncludeLedger">

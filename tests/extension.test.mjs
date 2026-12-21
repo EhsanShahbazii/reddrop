@@ -513,3 +513,61 @@ test('service worker falls back to MAIN-world HTML fetch when .json returns 403 
   assert.equal(harvestRes.posts[0].post.id, 'dom1');
   assert.equal(harvestedCalls[0].msg.scroll, true);
 });
+
+test('service worker REDDROP_CHECK_DOWNLOADS refreshes exists deltas, tracks in_progress, and drops 0-byte files', async () => {
+  let messageListener = null;
+  const listeners = new Set();
+
+  const mockChrome = {
+    runtime: {
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(fn) { messageListener = fn; } }
+    },
+    storage: { local: { async get(d) { return d; }, async set() {} } },
+    tabs: { async sendMessage() {} },
+    downloads: {
+      onChanged: {
+        addListener(fn) { listeners.add(fn); },
+        removeListener(fn) { listeners.delete(fn); }
+      },
+      async search() {
+        setTimeout(() => {
+          for (const fn of listeners) {
+            fn({ id: 1, exists: { previous: true, current: false } });
+          }
+        }, 10);
+        return [
+          { id: 1, filename: '/tmp/Reddrop/deleted (del1).jpg', url: 'https://i.redd.it/del1.jpg', state: 'complete', exists: true, fileSize: 5000 },
+          { id: 2, filename: '/tmp/Reddrop/kept (keep2).jpg', url: 'https://i.redd.it/keep2.jpg', state: 'complete', exists: true, fileSize: 8000 },
+          { id: 3, filename: '/tmp/Reddrop/empty (zero3).jpg', url: 'https://i.redd.it/zero3.jpg', state: 'complete', exists: true, fileSize: 0 },
+          { id: 4, filename: '/tmp/Reddrop/active (act4).jpg', url: 'https://i.redd.it/act4.jpg', state: 'in_progress', exists: true }
+        ];
+      }
+    }
+  };
+
+  const sandbox = {
+    console, URL, Headers, AbortController, setTimeout, clearTimeout,
+    chrome: mockChrome,
+    fetch: async () => ({ ok: true, status: 200, headers: new Headers() }),
+    globalThis: null,
+    self: null,
+    importScripts(scriptPath) {
+      const abs = path.join(ROOT, scriptPath.replace(/^\//, ''));
+      vm.runInContext(fs.readFileSync(abs, 'utf8'), context, { filename: abs });
+    }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8'), context);
+
+  const checkRes = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_CHECK_DOWNLOADS' }, {}, resolve);
+  });
+  assert.equal(checkRes.ok, true);
+  assert.deepEqual(
+    checkRes.items.map((x) => x.filename),
+    ['/tmp/Reddrop/kept (keep2).jpg', '/tmp/Reddrop/active (act4).jpg']
+  );
+});

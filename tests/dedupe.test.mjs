@@ -242,3 +242,52 @@ test('parseShredditHtmlPosts ignores author-id t2_ attributes and blurred backgr
   assert.equal(parsed.posts[0].mediaUrls.length, 1);
   assert.equal(parsed.posts[0].mediaUrls[0], 'https://preview.redd.it/realimg.jpg?width=1080&s=2');
 });
+
+test('folder-only dedupe reflects deletions immediately and ignores copy suffixes, zero-byte files, and tracks in_progress', () => {
+  assert.deepEqual(
+    Dedupe.extractPostIdAndIndexFromFilename('pics - Sample (demo1a2) copy 2.jpg'),
+    { postId: 'demo1a2', index: null }
+  );
+
+  // When files exist in linked folder -> skipped
+  const presentIndex = Dedupe.buildDedupeIndex({
+    folderEntries: [{ path: 'pics/pics - Sample (demo1a2).jpg' }],
+    downloadItems: [],
+    includeLedger: false
+  });
+  assert.equal(
+    Dedupe.filterDuplicateItems({
+      postId: 'demo1a2',
+      items: [{ kind: 'image', candidates: ['https://i.redd.it/x.jpg'] }],
+      index: presentIndex
+    }).action,
+    'skip-all'
+  );
+
+  // Once deleted from linked folder (folderEntries empty, stale Chrome history ignored) -> re-downloaded
+  const afterDeleteIndex = Dedupe.buildDedupeIndex({
+    folderEntries: [],
+    downloadItems: [],
+    ledgerIds: ['demo1a2'],
+    includeLedger: false
+  });
+  assert.equal(
+    Dedupe.filterDuplicateItems({
+      postId: 'demo1a2',
+      items: [{ kind: 'image', candidates: ['https://i.redd.it/x.jpg'] }],
+      index: afterDeleteIndex
+    }).action,
+    'download'
+  );
+
+  // Fallback Chrome history keeps in_progress and ignores 0-byte completed files
+  const fallbackIndex = Dedupe.buildDedupeIndex({
+    folderEntries: [],
+    downloadItems: [
+      { filename: '/tmp/a (prog1).jpg', url: 'https://i.redd.it/prog1.jpg', state: 'in_progress', exists: true },
+      { filename: '/tmp/b (zero1).jpg', url: 'https://i.redd.it/zero1.jpg', state: 'complete', exists: true, fileSize: 0 }
+    ]
+  });
+  assert.equal(fallbackIndex.singlePostIds.has('prog1'), true);
+  assert.equal(fallbackIndex.singlePostIds.has('zero1'), false);
+});

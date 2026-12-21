@@ -81,7 +81,7 @@
 
   function getBasename(filePath) {
     if (typeof filePath !== 'string') return '';
-    const normalized = filePath.replace(/\\/g, '/');
+    const normalized = filePath.replace(/\\/g, '/').normalize('NFC');
     const parts = normalized.split('/');
     return parts[parts.length - 1] || '';
   }
@@ -118,8 +118,8 @@
     // Strip extension
     const stem = base.replace(/\.[a-zA-Z0-9]{2,5}$/, '');
 
-    // Strip Chrome uniquify suffix like " (1)" at the very end when it follows a post ID or gallery index
-    const withoutDup = stem.replace(/\s+\(\d+\)$/, '');
+    // Strip Chrome/Finder duplicate suffixes like " (1)" or " copy 2" after a post ID or gallery index
+    const withoutDup = stem.replace(/(?:\s+\(\d+\)|\s+copy(?:\s+\d+)?)+$/i, '');
 
     // Match trailing " (<postId>)_<index>" or " (<postId>)"
     const match = withoutDup.match(/\(([a-z0-9]{4,12})\)(?:_(\d{1,4}))?$/i);
@@ -177,7 +177,8 @@
     for (const dl of downloadItems) {
       if (!dl || typeof dl !== 'object') continue;
       if (dl.exists === false) continue;
-      if (dl.state && dl.state !== 'complete') continue;
+      if (dl.state && dl.state !== 'complete' && dl.state !== 'in_progress') continue;
+      if (dl.state === 'complete' && dl.fileSize === 0) continue;
       existingDownloads += 1;
       if (dl.filename) ingestPath(dl.filename);
       for (const candidateUrl of [dl.url, dl.finalUrl]) {

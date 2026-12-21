@@ -73,6 +73,9 @@
     });
   }
 
+  const IGNORED_FILE_RE = /\.(?:crdownload|part|tmp)$/i;
+  const IGNORED_BASENAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+
   async function scanDirectoryRecursively(dirHandle, maxFiles = 50000) {
     const entries = [];
     const stack = [{ handle: dirHandle, prefix: '' }];
@@ -85,6 +88,8 @@
         if (entryHandle.kind === 'directory') {
           stack.push({ handle: entryHandle, prefix: relPath });
         } else if (entryHandle.kind === 'file') {
+          const lower = name.toLowerCase();
+          if (IGNORED_BASENAMES.has(lower) || IGNORED_FILE_RE.test(lower)) continue;
           entries.push({ name, path: relPath });
         }
       }

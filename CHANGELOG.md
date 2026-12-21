@@ -4,6 +4,17 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.3] - 2026-12-21
+
+### Changed & Fixed
+- **Strict folder-based duplicate detection** — When a download folder is linked via `Link Folder`, Reddrop now treats the live directory listing on disk as the **sole source of truth** (ignoring stale Chrome download history). Files currently in the folder are always skipped; deleting a file from the folder immediately allows re-downloading it on the next run.
+- **Preserved click gesture for folder permission** — Moved `scanLinkedFolder(..., true)` ahead of `await savePrefs()` inside `startBulkDownload()` so Chrome's `requestPermission()` prompt always receives the active user gesture.
+- **Ignored partial/system files during folder scans** — `scanDirectoryRecursively()` now skips `.crdownload`, `.part`, `.tmp`, `.DS_Store`, `Thumbs.db`, and `desktop.ini`.
+- **Refreshed fallback Chrome Downloads check** — When no folder is linked, `REDDROP_CHECK_DOWNLOADS` now runs a two-pass `chrome.downloads.search({ limit: 0 })` with an `onChanged` listener to capture fresh `exists` updates, ignores 0-byte completed files, and tracks `in_progress` items so overlapping downloads are not duplicated.
+- **Waited for downloads to finish writing to disk** — `handleSavePost()` now awaits `waitForDownloadComplete()` for images and direct videos so files exist cleanly on disk (not `.crdownload`) as soon as each post finishes saving.
+- **Cleaner duplicate suffix matching** — Added `NFC` normalization and stripping of trailing Finder ` copy` / ` copy 2` suffixes alongside Chrome's ` (1)` suffix in `extractPostIdAndIndexFromFilename()`.
+- **Clearer folder mode indicator** — Highlighted the folder card when unlinked so users know to select `Downloads/Reddrop` once for exact, zero-cache disk detection.
+
 ## [1.3.2] - 2026-12-21
 
 ### Fixed

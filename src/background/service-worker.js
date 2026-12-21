@@ -15,6 +15,7 @@ const DOWNLOAD_GAP_MS = 140;
 const PROBE_TIMEOUT_MS = 8000;
 const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
 const DOWNLOAD_WAIT_TIMEOUT_MS = 120000;
+const IMAGE_DOWNLOAD_TIMEOUT_MS = 20000;
 
 const VERIFIABLE_HOSTS = new Set([
   'i.redd.it',
@@ -151,7 +152,7 @@ async function ensureOffscreenDocument() {
   }
 }
 
-function waitForDownloadComplete(downloadId) {
+function waitForDownloadComplete(downloadId, timeoutMs = DOWNLOAD_WAIT_TIMEOUT_MS) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = () => {
@@ -170,13 +171,69 @@ function waitForDownloadComplete(downloadId) {
         finish();
       }
     };
-    const timer = setTimeout(finish, DOWNLOAD_WAIT_TIMEOUT_MS);
+    const timer = setTimeout(finish, timeoutMs);
     if (chrome.downloads?.onChanged) {
       chrome.downloads.onChanged.addListener(onChanged);
     } else {
       finish();
     }
   });
+}
+
+async function queryActiveDownloads() {
+  const firstPass = await chrome.downloads.search({ limit: 0 });
+  const list = Array.isArray(firstPass) ? firstPass : [];
+  if (list.length === 0 || !chrome.downloads?.onChanged) {
+    return list
+      .filter((d) => d && (
+        (d.state === 'in_progress' && Boolean(d.filename)) ||
+        (d.state === 'complete' && d.exists !== false && d.fileSize !== 0)
+      ))
+      .map((d) => ({
+        filename: d.filename || '',
+        url: d.url || '',
+        finalUrl: d.finalUrl || '',
+        state: d.state || 'complete',
+        exists: d.exists !== false,
+        fileSize: typeof d.fileSize === 'number' ? d.fileSize : undefined
+      }));
+  }
+
+  // Trigger Chrome's asynchronous disk existence check and capture any exists deltas.
+  const existsDeltas = new Map();
+  const onChanged = (delta) => {
+    if (delta && typeof delta.id === 'number' && delta.exists) {
+      existsDeltas.set(delta.id, delta.exists.current);
+    }
+  };
+  chrome.downloads.onChanged.addListener(onChanged);
+  try {
+    await delay(250);
+  } finally {
+    chrome.downloads.onChanged.removeListener(onChanged);
+  }
+
+  const secondPass = await chrome.downloads.search({ limit: 0 });
+  const finalList = Array.isArray(secondPass) ? secondPass : list;
+
+  return finalList
+    .filter((d) => {
+      if (!d) return false;
+      if (d.state === 'in_progress') return Boolean(d.filename);
+      if (d.state !== 'complete') return false;
+      const latestExists = existsDeltas.has(d.id) ? existsDeltas.get(d.id) : d.exists;
+      if (latestExists === false) return false;
+      if (d.fileSize === 0) return false;
+      return true;
+    })
+    .map((d) => ({
+      filename: d.filename || '',
+      url: d.url || '',
+      finalUrl: d.finalUrl || '',
+      state: d.state || 'complete',
+      exists: existsDeltas.has(d.id) ? existsDeltas.get(d.id) !== false : d.exists !== false,
+      fileSize: typeof d.fileSize === 'number' ? d.fileSize : undefined
+    }));
 }
 
 async function resolveDashStreams(item) {
@@ -222,7 +279,8 @@ async function downloadVideoItem(item, post, index, total, settings) {
   });
 
   if (!item.expectAudio || !chrome.offscreen || audioCandidates.length === 0) {
-    await downloadFile(videoCandidates[0], filename);
+    const downloadId = await downloadFile(videoCandidates[0], filename);
+    await waitForDownloadComplete(downloadId, DOWNLOAD_WAIT_TIMEOUT_MS);
     return { hasAudio: false, mutedFallback: false };
   }
 
@@ -258,7 +316,8 @@ async function downloadVideoItem(item, post, index, total, settings) {
   }
 
   if (muxRes.directUrl) {
-    await downloadFile(muxRes.directUrl, filename);
+    const downloadId = await downloadFile(muxRes.directUrl, filename);
+    await waitForDownloadComplete(downloadId, DOWNLOAD_WAIT_TIMEOUT_MS);
     return { hasAudio: false, mutedFallback: Boolean(muxRes.muxError) };
   }
 
@@ -369,7 +428,8 @@ async function handleSavePost(message, sender) {
           organizeBySubreddit: settings.organizeBySubreddit
         });
 
-        await downloadFile(resolved.url, filename);
+        const downloadId = await downloadFile(resolved.url, filename);
+        await waitForDownloadComplete(downloadId, IMAGE_DOWNLOAD_TIMEOUT_MS);
         saved += 1;
       }
 
@@ -695,19 +755,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'REDDROP_CHECK_DOWNLOADS') {
     (async () => {
       try {
-        const items = await chrome.downloads.search({
-          state: 'complete',
-          exists: true,
-          limit: 0
-        });
-        const compact = items.map((d) => ({
-          filename: d.filename || '',
-          url: d.url || '',
-          finalUrl: d.finalUrl || '',
-          state: d.state || 'complete',
-          exists: d.exists !== false
-        }));
-        sendResponse({ ok: true, items: compact });
+        const items = await queryActiveDownloads();
+        sendResponse({ ok: true, items });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || 'Unable to query downloads.', items: [] });
       }

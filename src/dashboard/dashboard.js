@@ -28,6 +28,7 @@ const runtime = {
   abortController: null,
   linkedHandle: null,
   folderEntries: [],
+  folderScanOk: false,
   lastSubreddit: '',
   stats: { saved: 0, skipped: 0, filtered: 0, failed: 0 }
 };
@@ -137,7 +138,8 @@ function appendLog({ kind, title, permalink, detail, mediaType }) {
   }
 }
 
-function updateFolderUI(note = '') {
+function updateFolderUI(note = '', needsAttention = false) {
+  const card = $('dedupeCard');
   const statusLabel = $('folderStatusLabel');
   const statusDetail = $('folderStatusDetail');
   const rescanBtn = $('rescanFolderBtn');
@@ -148,22 +150,31 @@ function updateFolderUI(note = '') {
     linkBtn.textContent = 'Change Folder';
     rescanBtn.hidden = false;
     unlinkBtn.hidden = false;
-    statusLabel.textContent = `Linked folder: ${runtime.linkedHandle.name}`;
-    statusDetail.textContent = note || `${runtime.folderEntries.length} existing file${runtime.folderEntries.length === 1 ? '' : 's'} indexed recursively (+ Chrome Downloads).`;
+    if (runtime.folderScanOk) {
+      if (card) card.classList.remove('needs-link');
+      statusLabel.textContent = `Exact folder mode: ${runtime.linkedHandle.name}`;
+      statusDetail.textContent = note || `${runtime.folderEntries.length} file${runtime.folderEntries.length === 1 ? '' : 's'} on disk — delete a file to re-download it.`;
+    } else {
+      if (card) card.classList.add('needs-link');
+      statusLabel.textContent = `Folder access needed: ${runtime.linkedHandle.name}`;
+      statusDetail.textContent = note || 'Click Rescan or Start to allow live disk scanning.';
+    }
   } else {
     linkBtn.textContent = 'Link Folder';
     rescanBtn.hidden = true;
     unlinkBtn.hidden = true;
-    statusLabel.textContent = 'Chrome Downloads scan active';
-    statusDetail.textContent = note || 'Link Downloads/Reddrop to also detect manually copied or moved files.';
+    if (card) card.classList.toggle('needs-link', needsAttention || true);
+    statusLabel.textContent = 'Link folder for exact check';
+    statusDetail.textContent = note || 'Select Downloads/Reddrop once so only files actually in the folder are skipped.';
   }
 }
 
 async function scanLinkedFolder(handle, requestPerm = false) {
   if (!handle) {
     runtime.folderEntries = [];
+    runtime.folderScanOk = false;
     updateFolderUI();
-    return [];
+    return { ok: false, perm: 'none', entries: [] };
   }
 
   try {
@@ -175,18 +186,23 @@ async function scanLinkedFolder(handle, requestPerm = false) {
       perm = await handle.requestPermission({ mode: 'read' });
     }
     if (perm !== 'granted') {
-      updateFolderUI('Click Rescan to grant read access to this folder.');
-      return [];
+      runtime.folderEntries = [];
+      runtime.folderScanOk = false;
+      updateFolderUI('Click Rescan to grant read access to this folder.', true);
+      return { ok: false, perm, entries: [] };
     }
 
     updateFolderUI('Scanning folder contents…');
     const entries = await HandleStore.scanDirectoryRecursively(handle);
     runtime.folderEntries = entries;
+    runtime.folderScanOk = true;
     updateFolderUI();
-    return entries;
+    return { ok: true, perm: 'granted', entries };
   } catch (err) {
-    updateFolderUI(`Could not scan folder: ${err?.message || 'permission denied'}`);
-    return [];
+    runtime.folderEntries = [];
+    runtime.folderScanOk = false;
+    updateFolderUI(`Could not scan folder: ${err?.message || 'permission denied'}`, true);
+    return { ok: false, perm: 'error', entries: [] };
   }
 }
 
@@ -558,6 +574,12 @@ async function startBulkDownload() {
   const skipDuplicates = $('optSkipDuplicates').checked;
   const includeLedger = $('optIncludeLedger').checked;
 
+  // Scan the linked folder FIRST (before any other await) so Chrome keeps the click gesture for requestPermission().
+  let folderScan = { ok: false, perm: 'none', entries: [] };
+  if (skipDuplicates && runtime.linkedHandle) {
+    folderScan = await scanLinkedFolder(runtime.linkedHandle, true);
+  }
+
   await savePrefs();
 
   runtime.stats = { saved: 0, skipped: 0, filtered: 0, failed: 0 };
@@ -571,21 +593,38 @@ async function startBulkDownload() {
 
   let dedupeIndex = null;
   if (skipDuplicates) {
-    if (runtime.linkedHandle) {
-      await scanLinkedFolder(runtime.linkedHandle, true);
+    const storedLedger = includeLedger && typeof chrome !== 'undefined' && chrome.storage?.local
+      ? await chrome.storage.local.get({ savedPostIds: [] })
+      : { savedPostIds: [] };
+    const ledgerIds = Array.isArray(storedLedger?.savedPostIds) ? storedLedger.savedPostIds : [];
+
+    if (folderScan.ok) {
+      // Exact folder mode: ONLY files currently on disk in the linked folder count as duplicates.
+      // Deleting a file from the folder immediately allows re-downloading it (no stale browser history).
+      dedupeIndex = Dedupe.buildDedupeIndex({
+        folderEntries: folderScan.entries,
+        downloadItems: [],
+        ledgerIds,
+        includeLedger
+      });
+      updateFolderUI(
+        `${dedupeIndex.counts.folderFiles} file${dedupeIndex.counts.folderFiles === 1 ? '' : 's'} on disk (${dedupeIndex.counts.uniquePostIds} post ID${dedupeIndex.counts.uniquePostIds === 1 ? '' : 's'}) — exact folder check active.`
+      );
+    } else {
+      const existing = await loadExistingDownloads();
+      dedupeIndex = Dedupe.buildDedupeIndex({
+        folderEntries: [],
+        downloadItems: existing.items,
+        ledgerIds,
+        includeLedger
+      });
+      updateFolderUI(
+        runtime.linkedHandle
+          ? `Folder permission needed — fell back to ${dedupeIndex.counts.existingDownloads} Chrome downloads. Click Rescan for exact disk check.`
+          : `Using Chrome Downloads (${dedupeIndex.counts.existingDownloads} files). Link Downloads/Reddrop for exact delete & re-download detection.`,
+        true
+      );
     }
-    const existing = await loadExistingDownloads();
-    dedupeIndex = Dedupe.buildDedupeIndex({
-      folderEntries: runtime.folderEntries,
-      downloadItems: existing.items,
-      ledgerIds: existing.ledgerIds,
-      includeLedger
-    });
-    updateFolderUI(
-      runtime.linkedHandle
-        ? `${dedupeIndex.counts.folderFiles} folder files & ${dedupeIndex.counts.existingDownloads} Chrome downloads indexed (${dedupeIndex.counts.uniquePostIds} post IDs).`
-        : `${dedupeIndex.counts.existingDownloads} existing Chrome downloads indexed (${dedupeIndex.counts.uniquePostIds} post IDs).`
-    );
   }
 
   setRunBadge('running', 'Running');
@@ -831,9 +870,11 @@ async function init() {
     if (savedHandle) {
       runtime.linkedHandle = savedHandle;
       await scanLinkedFolder(savedHandle, false);
+    } else {
+      updateFolderUI('', true);
     }
   } catch {
-    // IndexedDB unavailable or empty; Chrome downloads scan remains active.
+    updateFolderUI('', true);
   }
 
   // Event bindings
@@ -916,6 +957,7 @@ async function init() {
   $('unlinkFolderBtn').addEventListener('click', async () => {
     runtime.linkedHandle = null;
     runtime.folderEntries = [];
+    runtime.folderScanOk = false;
     try {
       await HandleStore.clearDirectoryHandle();
     } catch {

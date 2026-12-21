@@ -300,6 +300,11 @@ body {
   gap: 8px;
 }
 
+.dedupe-card.needs-link {
+  border-color: rgb(255 159 10 / 0.45);
+  background: rgb(255 159 10 / 0.08);
+}
+
 .dedupe-status {
   display: flex;
   flex-direction: column;
