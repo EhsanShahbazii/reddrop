@@ -546,8 +546,9 @@ async function handleFetchListing(message) {
     return { ok: false, status: 400, error: 'Invalid subreddit URL.' };
   }
   const allowedHosts = new Set(['www.reddit.com', 'sh.reddit.com', 'old.reddit.com', 'reddit.com']);
-  if (!allowedHosts.has(parsed.hostname.toLowerCase()) || !parsed.pathname.startsWith('/r/') || !parsed.pathname.endsWith('.json')) {
-    return { ok: false, status: 400, error: 'Only Reddit subreddit JSON listings are allowed.' };
+  const allowedPath = parsed.pathname.startsWith('/r/') || parsed.pathname.startsWith('/user/');
+  if (!allowedHosts.has(parsed.hostname.toLowerCase()) || !allowedPath || !parsed.pathname.endsWith('.json')) {
+    return { ok: false, status: 400, error: 'Only Reddit subreddit and user JSON listings are allowed.' };
   }
 
   let tabs = [];
@@ -584,7 +585,7 @@ async function handleFetchListing(message) {
     }
 
     // Tier 2: Shreddit HTML feed endpoint in MAIN world when .json is blocked with 403 (or already in HTML mode).
-    if (htmlPath && (htmlPath.startsWith('/r/') || htmlPath.startsWith('/svc/shreddit/'))) {
+    if (htmlPath && (htmlPath.startsWith('/r/') || htmlPath.startsWith('/user/') || htmlPath.startsWith('/svc/shreddit/'))) {
       const mainHtml = await executeMainWorldFetch(tab.id, htmlPath, 'html');
       if (mainHtml && mainHtml.ok && typeof mainHtml.html === 'string' && mainHtml.html.includes('<shreddit-post')) {
         return { ...mainHtml, source: 'main-html', hasRedditTab: true };
@@ -654,26 +655,46 @@ async function handleFetchListing(message) {
 }
 
 async function handlePrepareHarvestTab(message) {
-  const subreddit = typeof message.subreddit === 'string'
-    ? message.subreddit.trim().replace(/[^a-zA-Z0-9_]/g, '')
-    : '';
-  if (!subreddit) {
-    return { ok: false, error: 'Invalid subreddit name.' };
+  const isUser = message.kind === 'user';
+  const rawName = typeof message.name === 'string' && message.name.trim()
+    ? message.name
+    : (typeof message.subreddit === 'string' ? message.subreddit : '');
+  const cleanName = isUser
+    ? rawName.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+    : rawName.trim().replace(/[^a-zA-Z0-9_]/g, '');
+
+  if (!cleanName) {
+    return { ok: false, error: isUser ? 'Invalid Reddit username.' : 'Invalid subreddit name.' };
   }
 
   const sort = ['hot', 'new', 'top', 'rising'].includes(message.sort) ? message.sort : 'hot';
   const time = ['hour', 'day', 'week', 'month', 'year', 'all'].includes(message.time) ? message.time : 'month';
-  const query = sort === 'top' ? `?t=${encodeURIComponent(time)}` : '';
-  const targetUrl = `https://www.reddit.com/r/${subreddit}/${sort}/${query}`;
+  const userSort = (sort === 'new' || sort === 'top' || sort === 'hot') ? sort : 'hot';
+
+  const targetUrl = isUser
+    ? (userSort === 'top'
+      ? `https://www.reddit.com/user/${cleanName}/submitted/?sort=top&t=${encodeURIComponent(time)}`
+      : `https://www.reddit.com/user/${cleanName}/submitted/?sort=${encodeURIComponent(userSort)}`)
+    : (sort === 'top'
+      ? `https://www.reddit.com/r/${cleanName}/top/?t=${encodeURIComponent(time)}`
+      : `https://www.reddit.com/r/${cleanName}/${sort}/`);
 
   let matching = [];
   try {
     matching = await chrome.tabs.query({
-      url: [
-        `https://www.reddit.com/r/${subreddit}/*`,
-        `https://sh.reddit.com/r/${subreddit}/*`,
-        `https://old.reddit.com/r/${subreddit}/*`
-      ]
+      url: isUser
+        ? [
+          `https://www.reddit.com/user/${cleanName}/*`,
+          `https://sh.reddit.com/user/${cleanName}/*`,
+          `https://old.reddit.com/user/${cleanName}/*`,
+          `https://www.reddit.com/u/${cleanName}/*`,
+          `https://sh.reddit.com/u/${cleanName}/*`
+        ]
+        : [
+          `https://www.reddit.com/r/${cleanName}/*`,
+          `https://sh.reddit.com/r/${cleanName}/*`,
+          `https://old.reddit.com/r/${cleanName}/*`
+        ]
     });
   } catch {
     matching = [];
@@ -685,10 +706,13 @@ async function handlePrepareHarvestTab(message) {
     await waitForTabComplete(tab.id, 18000);
     await delay(1400);
   } else if (message.forceNavigate) {
-    const currentUrl = typeof tab.url === 'string' ? tab.url : '';
-    const sameSort = currentUrl.toLowerCase().includes(`/r/${subreddit.toLowerCase()}/${sort}/`);
-    const sameTime = sort !== 'top' || currentUrl.toLowerCase().includes(`t=${time.toLowerCase()}`);
-    if ((!sameSort || !sameTime) && typeof chrome.tabs.update === 'function') {
+    const currentUrl = typeof tab.url === 'string' ? tab.url.toLowerCase() : '';
+    const lowerName = cleanName.toLowerCase();
+    const sameTarget = isUser
+      ? currentUrl.includes(`/user/${lowerName}/submitted`) && currentUrl.includes(`sort=${userSort}`)
+      : currentUrl.includes(`/r/${lowerName}/${sort}/`);
+    const sameTime = (isUser ? userSort : sort) !== 'top' || currentUrl.includes(`t=${time.toLowerCase()}`);
+    if ((!sameTarget || !sameTime) && typeof chrome.tabs.update === 'function') {
       await chrome.tabs.update(tab.id, { url: targetUrl });
       await waitForTabComplete(tab.id, 18000);
       await delay(1400);
@@ -788,10 +812,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'REDDROP_OPEN_REDDIT_TAB') {
     (async () => {
       try {
-        const sub = typeof message.subreddit === 'string'
-          ? message.subreddit.trim().replace(/[^a-zA-Z0-9_]/g, '')
-          : '';
-        const targetUrl = sub ? `https://www.reddit.com/r/${sub}/` : 'https://www.reddit.com/';
+        const isUser = message.kind === 'user';
+        const rawName = typeof message.name === 'string' && message.name.trim()
+          ? message.name
+          : (typeof message.subreddit === 'string' ? message.subreddit : '');
+        const cleanName = isUser
+          ? rawName.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+          : rawName.trim().replace(/[^a-zA-Z0-9_]/g, '');
+        const targetUrl = cleanName
+          ? (isUser ? `https://www.reddit.com/user/${cleanName}/submitted/` : `https://www.reddit.com/r/${cleanName}/`)
+          : 'https://www.reddit.com/';
         await chrome.tabs.create({ url: targetUrl });
         sendResponse({ ok: true });
       } catch (err) {

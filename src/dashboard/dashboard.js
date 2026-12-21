@@ -35,6 +35,15 @@ const DEFAULT_TELEGRAM_PREFS = {
   ingestToken: '',
   userId: ''
 };
+const USER_AUTO_FEED_PLAN = [
+  { sort: 'new', time: 'month', label: 'New' },
+  { sort: 'hot', time: 'month', label: 'Hot' },
+  { sort: 'top', time: 'all', label: 'Top · All Time' },
+  { sort: 'top', time: 'year', label: 'Top · Year' },
+  { sort: 'top', time: 'month', label: 'Top · Month' },
+  { sort: 'top', time: 'week', label: 'Top · Week' },
+  { sort: 'top', time: 'day', label: 'Top · Today' }
+];
 const TELEGRAM_BATCH_SIZE = 25;
 
 const MAX_LOG_ITEMS = 250;
@@ -53,6 +62,7 @@ const runtime = {
   folderEntries: [],
   folderScanOk: false,
   lastSubreddit: '',
+  lastTarget: null,
   stats: { saved: 0, skipped: 0, filtered: 0, failed: 0 }
 };
 
@@ -453,19 +463,27 @@ async function fetchListingPage(url, htmlPath, preferHtml, signal) {
   throw new Error('Reddit request failed after retry');
 }
 
-function buildHtmlListingPath({ subreddit, sort, time, after }) {
+function buildHtmlListingPath({ kind = 'subreddit', name = '', subreddit = '', sort, time, after }) {
+  const targetName = name || subreddit;
+  if (kind === 'user') {
+    const userSort = (sort === 'new' || sort === 'top' || sort === 'hot') ? sort : 'hot';
+    const params = new URLSearchParams({ sort: userSort });
+    if (userSort === 'top') params.set('t', time || 'month');
+    if (after) params.set('after', after);
+    return `/user/${targetName}/submitted/?${params.toString()}`;
+  }
   if (after) {
     const params = new URLSearchParams({
       after,
-      name: subreddit,
+      name: targetName,
       feedLength: '25'
     });
     if (sort === 'top') params.set('t', time || 'month');
     return `/svc/shreddit/community-more-posts/${sort}/?${params.toString()}`;
   }
   return sort === 'top'
-    ? `/r/${subreddit}/top/?t=${encodeURIComponent(time || 'month')}`
-    : `/r/${subreddit}/${sort}/`;
+    ? `/r/${targetName}/top/?t=${encodeURIComponent(time || 'month')}`
+    : `/r/${targetName}/${sort}/`;
 }
 
 async function processCandidatePost({
@@ -512,7 +530,7 @@ async function processCandidatePost({
       targetCount,
       `Collecting new posts for Telegram (${mediaType}): ${(resolved.post.title || postId).slice(0, 48)}`
     );
-    await flushTelegramQueue(resolved.post.subreddit || runtime.lastSubreddit || 'reddit', false);
+    await flushTelegramQueue(runtime.lastTarget?.telegramLabel || resolved.post.subreddit || runtime.lastSubreddit || 'reddit', false);
     return true;
   }
 
@@ -602,7 +620,9 @@ async function processCandidatePost({
 }
 
 async function runLiveTabHarvest({
-  subreddit,
+  kind = 'subreddit',
+  name = '',
+  subreddit = '',
   sort,
   time,
   feedLabel = '',
@@ -614,16 +634,20 @@ async function runLiveTabHarvest({
   seenRunPostIds,
   signal
 }) {
+  const targetName = name || subreddit;
+  const targetLabel = kind === 'user' ? `u/${targetName}` : `r/${targetName}`;
   setRunBadge('running', 'Live Tab');
   setProgress(
     runtime.stats.saved,
     targetCount,
-    `Switching to live tab scroll mode on r/${subreddit}${feedLabel ? ` (${feedLabel})` : ''}…`
+    `Switching to live tab scroll mode on ${targetLabel}${feedLabel ? ` (${feedLabel})` : ''}…`
   );
 
   const prep = await chrome.runtime.sendMessage({
     type: 'REDDROP_PREPARE_HARVEST_TAB',
-    subreddit,
+    kind,
+    name: targetName,
+    subreddit: kind === 'subreddit' ? targetName : '',
     sort,
     time,
     forceNavigate
@@ -694,7 +718,7 @@ async function runLiveTabHarvest({
       setProgress(
         runtime.stats.saved,
         targetCount,
-        `Scrolling r/${subreddit} for more posts (${seenRunPostIds.size} scanned)…`
+        `Scrolling ${targetLabel} for more posts (${seenRunPostIds.size} scanned)…`
       );
     }
   }
@@ -737,19 +761,25 @@ async function startBulkDownload(mode = 'folder') {
   if (runtime.running) return;
 
   const rawInput = $('subredditInput').value.trim();
-  const parsed = Dedupe.parseSubredditInput(rawInput);
+  const parsed = Dedupe.parseTargetInput(rawInput);
   const hint = $('subredditHint');
 
   if (!parsed) {
-    hint.textContent = 'Please enter a valid Reddit subreddit URL or name (e.g. r/photography).';
+    hint.textContent = 'Enter a valid Reddit subreddit (r/photography) or user profile (u/username).';
     hint.classList.add('error');
     $('subredditInput').focus();
     return;
   }
 
+  const isUserTarget = parsed.kind === 'user';
+  const targetLabel = parsed.label;
+  const targetBasePath = isUserTarget ? `/user/${parsed.name}/submitted/` : `/r/${parsed.name}/`;
+  const tgBatchLabel = isUserTarget ? `u_${parsed.name.replace(/[^a-zA-Z0-9_]/g, '_')}` : parsed.name;
+
   hint.classList.remove('error');
   $('accessBanner').hidden = true;
-  runtime.lastSubreddit = parsed.subreddit;
+  runtime.lastSubreddit = tgBatchLabel;
+  runtime.lastTarget = { ...parsed, basePath: targetBasePath, telegramLabel: tgBatchLabel };
   runtime.mode = mode === 'telegram' ? 'telegram' : 'folder';
   runtime.telegramQueue = [];
   runtime.telegramConfig = null;
@@ -757,7 +787,7 @@ async function startBulkDownload(mode = 'folder') {
   if (parsed.timeFromUrl) {
     $('timeSelect').value = parsed.timeFromUrl;
   }
-  hint.textContent = `Target: r/${parsed.subreddit}`;
+  hint.textContent = `Target: ${targetLabel}`;
 
   const filters = {
     images: $('fltImages').checked,
@@ -877,7 +907,7 @@ async function startBulkDownload(mode = 'folder') {
   setRunBadge('running', 'Running');
 
   const feedPlan = autoCycle
-    ? AUTO_FEED_PLAN
+    ? (isUserTarget ? USER_AUTO_FEED_PLAN : AUTO_FEED_PLAN)
     : [{ sort, time, label: sort === 'top' ? `Top · ${time}` : sort.charAt(0).toUpperCase() + sort.slice(1) }];
 
   const seenRunPostIds = new Set();
@@ -899,10 +929,12 @@ async function startBulkDownload(mode = 'folder') {
       if (feedPlan.length > 1) {
         appendLog({
           kind: 'partial',
-          title: `r/${parsed.subreddit} — ${feed.label}`,
-          permalink: feed.sort === 'top'
-            ? `/r/${parsed.subreddit}/top/?t=${feed.time}`
-            : `/r/${parsed.subreddit}/${feed.sort}/`,
+          title: `${targetLabel} — ${feed.label}`,
+          permalink: isUserTarget
+            ? `/user/${parsed.name}/submitted/?sort=${feed.sort}${feed.sort === 'top' ? `&t=${feed.time}` : ''}`
+            : (feed.sort === 'top'
+              ? `/r/${parsed.name}/top/?t=${feed.time}`
+              : `/r/${parsed.name}/${feed.sort}/`),
           detail: `Feed ${feedIdx + 1} of ${feedPlan.length} (${runtime.stats.saved}/${targetCount} new collected, ${runtime.stats.skipped} skipped)`,
           mediaType: 'FEED'
         });
@@ -913,21 +945,23 @@ async function startBulkDownload(mode = 'folder') {
         if (signal.aborted) break;
 
         page += 1;
-        const listingUrl = Dedupe.buildSubredditJsonUrl({
-          subreddit: parsed.subreddit,
+        const listingUrl = Dedupe.buildTargetJsonUrl({
+          kind: parsed.kind,
+          name: parsed.name,
           sort: feed.sort,
           time: feed.time,
           after,
           limit: 100
         });
         const htmlPath = nextHtmlPath || buildHtmlListingPath({
-          subreddit: parsed.subreddit,
+          kind: parsed.kind,
+          name: parsed.name,
           sort: feed.sort,
           time: feed.time,
           after
         });
 
-        setProgress(runtime.stats.saved, targetCount, `[${feed.label}] Fetching r/${parsed.subreddit} — page ${page}…`);
+        setProgress(runtime.stats.saved, targetCount, `[${feed.label}] Fetching ${targetLabel} — page ${page}…`);
 
         let pageRes;
         try {
@@ -935,7 +969,8 @@ async function startBulkDownload(mode = 'folder') {
         } catch (fetchErr) {
           if (fetchErr?.status === 403 && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
             await runLiveTabHarvest({
-              subreddit: parsed.subreddit,
+              kind: parsed.kind,
+              name: parsed.name,
               sort: feed.sort,
               time: feed.time,
               feedLabel: feed.label,
@@ -991,7 +1026,8 @@ async function startBulkDownload(mode = 'folder') {
           if (stalePages >= 2 || repeatedUrl || repeatedCursor || (!nextUrlCandidate && !nextCursorCandidate)) {
             if (runtime.stats.saved < targetCount && !signal.aborted && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
               await runLiveTabHarvest({
-                subreddit: parsed.subreddit,
+                kind: parsed.kind,
+                name: parsed.name,
                 sort: feed.sort,
                 time: feed.time,
                 feedLabel: feed.label,
@@ -1054,7 +1090,7 @@ async function startBulkDownload(mode = 'folder') {
     }
 
     if (runtime.mode === 'telegram' && runtime.telegramQueue.length > 0) {
-      await flushTelegramQueue(parsed.subreddit, true);
+      await flushTelegramQueue(tgBatchLabel, true);
     }
 
     if (signal.aborted) {
@@ -1088,15 +1124,15 @@ async function startBulkDownload(mode = 'folder') {
       bannerText.textContent = err.hasRedditTab
         ? 'Your open Reddit tab returned 403. Make sure you are signed in (or confirmed 18+ for NSFW subreddits) and refresh the Reddit tab, then try again.'
         : 'Reddit blocks direct JSON requests without a browser tab session. Click Open Reddit Tab, wait for the page to load (confirm 18+ if asked), then click Start Bulk Download again.';
-      $('openRedditTabBtn').textContent = `Open r/${parsed.subreddit}`;
+      $('openRedditTabBtn').textContent = `Open ${targetLabel}`;
     }
-    setProgress(runtime.stats.saved, targetCount, err?.message || 'Failed to fetch subreddit.');
+    setProgress(runtime.stats.saved, targetCount, err?.message || `Failed to fetch ${targetLabel}.`);
     appendLog({
       kind: 'error',
-      title: `r/${parsed.subreddit}`,
-      permalink: `/r/${parsed.subreddit}/`,
+      title: targetLabel,
+      permalink: targetBasePath,
       detail: err?.status === 403
-        ? 'HTTP 403 — open this subreddit in a Reddit tab & retry'
+        ? `HTTP 403 — open ${targetLabel} in a Reddit tab & retry`
         : (err?.message || 'Network or access error'),
       mediaType: 'LIST'
     });
@@ -1170,10 +1206,13 @@ async function init() {
 
   $('openRedditTabBtn').addEventListener('click', async () => {
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      const target = runtime.lastTarget || Dedupe.parseTargetInput($('subredditInput').value);
       try {
         await chrome.runtime.sendMessage({
           type: 'REDDROP_OPEN_REDDIT_TAB',
-          subreddit: runtime.lastSubreddit || Dedupe.parseSubredditInput($('subredditInput').value)?.subreddit || ''
+          kind: target?.kind || 'subreddit',
+          name: target?.name || '',
+          subreddit: target?.kind === 'user' ? '' : (target?.name || '')
         });
       } catch {
         // Ignore.

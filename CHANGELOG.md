@@ -4,6 +4,12 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-12-22
+
+### Added
+- **User profile bulk downloads** — Paste any Reddit user profile (`https://www.reddit.com/user/<name>/`, `https://www.reddit.com/u/<name>/`, or `u/<name>`) in the Bulk Dashboard to collect their submitted images, galleries, videos, and GIFs in both local folder and Telegram Bot Bridge modes.
+- Supports `Auto-cycle all` across user feeds (`New → Hot → Top (All Time → Today)`) and `MAIN`-world JSON / HTML / live-tab scroll harvesting on `/user/<name>/submitted/`.
+
 ## [1.4.1] - 2026-12-21
 
 ### Added

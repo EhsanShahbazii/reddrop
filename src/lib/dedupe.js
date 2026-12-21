@@ -79,6 +79,110 @@
     return url.toString();
   }
 
+  function normalizeUsernameToken(raw) {
+    if (typeof raw !== 'string') return '';
+    const cleaned = raw.trim().replace(/^\/?(?:u|user)\//i, '').replace(/\/+$/, '');
+    if (!/^[a-zA-Z0-9_-]{3,20}$/.test(cleaned)) return '';
+    return cleaned;
+  }
+
+  /**
+   * Parse either a subreddit (r/name, URL, or plain name) or a user profile (u/name or /user/name URL).
+   *
+   * @returns {{ kind: 'subreddit' | 'user', name: string, label: string, subreddit: string, sortFromUrl: string, timeFromUrl: string } | null}
+   */
+  function parseTargetInput(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const trimmed = raw.trim();
+
+    if (/^https?:\/\//i.test(trimmed)) {
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return null;
+      }
+      if (!REDDIT_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return null;
+      }
+
+      const subMatch = parsed.pathname.match(/^\/r\/([a-zA-Z0-9_]{2,24})(?:\/(hot|new|top|rising))?\/?$/i);
+      if (subMatch) {
+        const sortFromUrl = subMatch[2] ? subMatch[2].toLowerCase() : '';
+        const timeParam = (parsed.searchParams.get('t') || '').toLowerCase();
+        return {
+          kind: 'subreddit',
+          name: subMatch[1],
+          label: `r/${subMatch[1]}`,
+          subreddit: subMatch[1],
+          sortFromUrl: VALID_SORTS.has(sortFromUrl) ? sortFromUrl : '',
+          timeFromUrl: VALID_TIMES.has(timeParam) ? timeParam : ''
+        };
+      }
+
+      const userMatch = parsed.pathname.match(/^\/(?:u|user)\/([a-zA-Z0-9_-]{3,20})(?:\/(?:submitted|posts))?\/?$/i);
+      if (userMatch) {
+        const sortParam = (parsed.searchParams.get('sort') || '').toLowerCase();
+        const timeParam = (parsed.searchParams.get('t') || '').toLowerCase();
+        return {
+          kind: 'user',
+          name: userMatch[1],
+          label: `u/${userMatch[1]}`,
+          subreddit: '',
+          sortFromUrl: VALID_SORTS.has(sortParam) ? sortParam : '',
+          timeFromUrl: VALID_TIMES.has(timeParam) ? timeParam : ''
+        };
+      }
+
+      return null;
+    }
+
+    const userPathMatch = trimmed.match(/^\/?(?:u|user)\/([a-zA-Z0-9_-]{3,20})(?:\/(?:submitted|posts))?\/?$/i);
+    if (userPathMatch) {
+      return {
+        kind: 'user',
+        name: userPathMatch[1],
+        label: `u/${userPathMatch[1]}`,
+        subreddit: '',
+        sortFromUrl: '',
+        timeFromUrl: ''
+      };
+    }
+
+    const sub = parseSubredditInput(trimmed);
+    if (!sub) return null;
+    return {
+      kind: 'subreddit',
+      name: sub.subreddit,
+      label: `r/${sub.subreddit}`,
+      subreddit: sub.subreddit,
+      sortFromUrl: sub.sortFromUrl,
+      timeFromUrl: sub.timeFromUrl
+    };
+  }
+
+  function buildTargetJsonUrl({ kind = 'subreddit', name = '', subreddit = '', sort = 'hot', time = 'month', after = '', limit = 100 }) {
+    if (kind === 'user') {
+      const cleanUser = normalizeUsernameToken(name);
+      if (!cleanUser) return '';
+      const userSort = (sort === 'new' || sort === 'top' || sort === 'hot') ? sort : 'hot';
+      const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 100));
+      const url = new URL(`https://www.reddit.com/user/${cleanUser}/submitted.json`);
+      url.searchParams.set('raw_json', '1');
+      url.searchParams.set('limit', String(safeLimit));
+      url.searchParams.set('sort', userSort);
+      if (userSort === 'top') {
+        url.searchParams.set('t', VALID_TIMES.has(time) ? time : 'month');
+      }
+      if (typeof after === 'string' && after.trim()) {
+        url.searchParams.set('after', after.trim());
+      }
+      return url.toString();
+    }
+
+    return buildSubredditJsonUrl({ subreddit: name || subreddit, sort, time, after, limit });
+  }
+
   function getBasename(filePath) {
     if (typeof filePath !== 'string') return '';
     const normalized = filePath.replace(/\\/g, '/').normalize('NFC');
@@ -466,8 +570,11 @@
     VALID_SORTS,
     VALID_TIMES,
     normalizeSubredditToken,
+    normalizeUsernameToken,
     parseSubredditInput,
+    parseTargetInput,
     buildSubredditJsonUrl,
+    buildTargetJsonUrl,
     getBasename,
     normalizeFilenameKey,
     normalizeUrlKey,

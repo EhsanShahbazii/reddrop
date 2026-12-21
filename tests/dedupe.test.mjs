@@ -291,3 +291,52 @@ test('folder-only dedupe reflects deletions immediately and ignores copy suffixe
   assert.equal(fallbackIndex.singlePostIds.has('prog1'), true);
   assert.equal(fallbackIndex.singlePostIds.has('zero1'), false);
 });
+
+test('parseTargetInput and buildTargetJsonUrl support both subreddits and user profiles', () => {
+  assert.deepEqual(Dedupe.parseTargetInput('https://www.reddit.com/user/Sample_User/'), {
+    kind: 'user',
+    name: 'Sample_User',
+    label: 'u/Sample_User',
+    subreddit: '',
+    sortFromUrl: '',
+    timeFromUrl: ''
+  });
+  assert.deepEqual(Dedupe.parseTargetInput('https://www.reddit.com/u/demo-user/submitted/?sort=top&t=year'), {
+    kind: 'user',
+    name: 'demo-user',
+    label: 'u/demo-user',
+    subreddit: '',
+    sortFromUrl: 'top',
+    timeFromUrl: 'year'
+  });
+  assert.deepEqual(Dedupe.parseTargetInput('u/sample_user'), {
+    kind: 'user',
+    name: 'sample_user',
+    label: 'u/sample_user',
+    subreddit: '',
+    sortFromUrl: '',
+    timeFromUrl: ''
+  });
+  assert.deepEqual(Dedupe.parseTargetInput('r/photography/new'), {
+    kind: 'subreddit',
+    name: 'photography',
+    label: 'r/photography',
+    subreddit: 'photography',
+    sortFromUrl: 'new',
+    timeFromUrl: ''
+  });
+  assert.equal(Dedupe.parseTargetInput('https://evil.example.com/user/Sample_User/'), null);
+
+  assert.equal(
+    Dedupe.buildTargetJsonUrl({ kind: 'user', name: 'Sample_User', sort: 'top', time: 'week', after: 't3_abc', limit: 100 }),
+    'https://www.reddit.com/user/Sample_User/submitted.json?raw_json=1&limit=100&sort=top&t=week&after=t3_abc'
+  );
+  assert.equal(
+    Dedupe.buildTargetJsonUrl({ kind: 'user', name: 'Sample_User', sort: 'rising', limit: 50 }),
+    'https://www.reddit.com/user/Sample_User/submitted.json?raw_json=1&limit=50&sort=hot'
+  );
+  assert.equal(
+    Dedupe.buildTargetJsonUrl({ kind: 'subreddit', name: 'photography', sort: 'new', limit: 25 }),
+    'https://www.reddit.com/r/photography/new.json?raw_json=1&limit=25'
+  );
+});

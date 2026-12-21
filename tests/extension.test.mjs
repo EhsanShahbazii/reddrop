@@ -430,12 +430,29 @@ test('service worker routes REDDROP_FETCH_LISTING through an open Reddit tab to 
   assert.equal(blocked.ok, false);
   assert.equal(blocked.status, 400);
 
-  // Open Reddit tab helper sanitizes subreddit token
+  // Open Reddit tab helper sanitizes subreddit and user tokens
   const tabOpen = await new Promise((resolve) => {
     messageListener({ type: 'REDDROP_OPEN_REDDIT_TAB', subreddit: 'pics/../../bad' }, {}, resolve);
   });
   assert.equal(tabOpen.ok, true);
   assert.equal(openedTabs[0].url, 'https://www.reddit.com/r/picsbad/');
+
+  const userTabOpen = await new Promise((resolve) => {
+    messageListener({ type: 'REDDROP_OPEN_REDDIT_TAB', kind: 'user', name: 'Sample_User/../../x' }, {}, resolve);
+  });
+  assert.equal(userTabOpen.ok, true);
+  assert.equal(openedTabs[1].url, 'https://www.reddit.com/user/Sample_Userx/submitted/');
+
+  // Allow user profile JSON listings through tab relay
+  const userListingRes = await new Promise((resolve) => {
+    messageListener(
+      { type: 'REDDROP_FETCH_LISTING', url: 'https://www.reddit.com/user/Sample_User/submitted.json?raw_json=1&limit=25&sort=new' },
+      {},
+      resolve
+    );
+  });
+  assert.equal(userListingRes.ok, true);
+  assert.equal(tabMessages[1].msg.url, '/user/Sample_User/submitted.json?raw_json=1&limit=25&sort=new');
 });
 
 test('service worker falls back to MAIN-world HTML fetch when .json returns 403 and supports live DOM harvest', async () => {
