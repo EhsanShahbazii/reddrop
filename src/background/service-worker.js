@@ -684,6 +684,15 @@ async function handlePrepareHarvestTab(message) {
     tab = await chrome.tabs.create({ url: targetUrl, active: true });
     await waitForTabComplete(tab.id, 18000);
     await delay(1400);
+  } else if (message.forceNavigate) {
+    const currentUrl = typeof tab.url === 'string' ? tab.url : '';
+    const sameSort = currentUrl.toLowerCase().includes(`/r/${subreddit.toLowerCase()}/${sort}/`);
+    const sameTime = sort !== 'top' || currentUrl.toLowerCase().includes(`t=${time.toLowerCase()}`);
+    if ((!sameSort || !sameTime) && typeof chrome.tabs.update === 'function') {
+      await chrome.tabs.update(tab.id, { url: targetUrl });
+      await waitForTabComplete(tab.id, 18000);
+      await delay(1400);
+    }
   }
 
   await ensureContentScriptInjected(tab.id);

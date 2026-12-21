@@ -10,6 +10,7 @@ const DEFAULT_PREFS = {
   subredditInput: '',
   sort: 'hot',
   time: 'month',
+  autoCycle: true,
   limit: 25,
   images: true,
   galleries: true,
@@ -18,6 +19,17 @@ const DEFAULT_PREFS = {
   skipDuplicates: true,
   includeLedger: false
 };
+const MAX_LIMIT = 2000;
+const AUTO_FEED_PLAN = [
+  { sort: 'hot', time: 'month', label: 'Hot' },
+  { sort: 'new', time: 'month', label: 'New' },
+  { sort: 'top', time: 'day', label: 'Top · Today' },
+  { sort: 'top', time: 'week', label: 'Top · Week' },
+  { sort: 'top', time: 'month', label: 'Top · Month' },
+  { sort: 'top', time: 'year', label: 'Top · Year' },
+  { sort: 'top', time: 'all', label: 'Top · All Time' },
+  { sort: 'rising', time: 'month', label: 'Rising' }
+];
 const DEFAULT_TELEGRAM_PREFS = {
   ingestUrl: '',
   ingestToken: '',
@@ -35,6 +47,7 @@ const runtime = {
   mode: 'folder',
   telegramQueue: [],
   telegramConfig: null,
+  remotePostedIds: new Set(),
   abortController: null,
   linkedHandle: null,
   folderEntries: [],
@@ -236,7 +249,8 @@ async function savePrefs() {
     subredditInput: $('subredditInput').value.trim(),
     sort: $('sortSelect').value,
     time: $('timeSelect').value,
-    limit: Math.min(500, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25)),
+    autoCycle: $('optAutoCycle').checked,
+    limit: Math.min(MAX_LIMIT, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25)),
     images: $('fltImages').checked,
     galleries: $('fltGalleries').checked,
     videos: $('fltVideos').checked,
@@ -340,7 +354,8 @@ async function testTelegramConnection() {
     await saveTelegramBridgePrefs();
     setTelegramStatus('Testing connection…', false);
     const res = await postToIngest(cfg, { action: 'ping', user_id: cfg.userId });
-    setTelegramStatus(`Ready → ${res.channel_title || res.channel_id}`, true);
+    const savedNote = typeof res.posted_count === 'number' ? ` (${res.posted_count} saved)` : '';
+    setTelegramStatus(`Ready → ${res.channel_title || res.channel_id}${savedNote}`, true);
   } catch (err) {
     setTelegramStatus(err?.message || 'Connection failed', false);
   }
@@ -476,19 +491,26 @@ async function processCandidatePost({
   }
 
   if (runtime.mode === 'telegram') {
+    const normId = postId.toLowerCase();
+    if (runtime.remotePostedIds.has(normId)) {
+      runtime.stats.skipped += 1;
+      updateStatsUI();
+      return false;
+    }
     const serialized = serializePostForTelegram(resolved, mediaType);
     if (!serialized) {
       runtime.stats.filtered += 1;
       updateStatsUI();
       return false;
     }
+    runtime.remotePostedIds.add(normId);
     runtime.telegramQueue.push(serialized);
     runtime.stats.saved += 1;
     updateStatsUI();
     setProgress(
       runtime.stats.saved,
       targetCount,
-      `Collecting for Telegram (${mediaType}): ${(resolved.post.title || postId).slice(0, 50)}`
+      `Collecting new posts for Telegram (${mediaType}): ${(resolved.post.title || postId).slice(0, 48)}`
     );
     await flushTelegramQueue(resolved.post.subreddit || runtime.lastSubreddit || 'reddit', false);
     return true;
@@ -583,6 +605,8 @@ async function runLiveTabHarvest({
   subreddit,
   sort,
   time,
+  feedLabel = '',
+  forceNavigate = false,
   targetCount,
   filters,
   skipDuplicates,
@@ -594,14 +618,15 @@ async function runLiveTabHarvest({
   setProgress(
     runtime.stats.saved,
     targetCount,
-    `Switching to live tab scroll mode on r/${subreddit} (avoids HTTP 403)…`
+    `Switching to live tab scroll mode on r/${subreddit}${feedLabel ? ` (${feedLabel})` : ''}…`
   );
 
   const prep = await chrome.runtime.sendMessage({
     type: 'REDDROP_PREPARE_HARVEST_TAB',
     subreddit,
     sort,
-    time
+    time,
+    forceNavigate
   });
 
   if (!prep?.ok || typeof prep.tabId !== 'number') {
@@ -675,13 +700,20 @@ async function runLiveTabHarvest({
   }
 }
 
+function syncAutoCycleUI() {
+  const auto = $('optAutoCycle').checked;
+  $('sortSegmented').classList.toggle('is-auto', auto);
+  $('autoCycleHint').hidden = !auto;
+  $('timeField').hidden = auto || $('sortSelect').value !== 'top';
+}
+
 function syncSortSegmented(sortVal) {
   const safeSort = ['hot', 'new', 'top', 'rising'].includes(sortVal) ? sortVal : 'hot';
   $('sortSelect').value = safeSort;
-  $('timeField').hidden = safeSort !== 'top';
   for (const btn of document.querySelectorAll('.seg-btn[data-sort]')) {
     btn.setAttribute('aria-pressed', btn.dataset.sort === safeSort ? 'true' : 'false');
   }
+  syncAutoCycleUI();
 }
 
 function setRunningControls(isRunning) {
@@ -691,6 +723,7 @@ function setRunningControls(isRunning) {
   $('pauseBtn').hidden = !isRunning;
   $('stopBtn').hidden = !isRunning;
   $('subredditInput').disabled = isRunning;
+  $('optAutoCycle').disabled = isRunning;
   $('sortSelect').disabled = isRunning;
   $('timeSelect').disabled = isRunning;
   $('limitInput').disabled = isRunning;
@@ -740,12 +773,15 @@ async function startBulkDownload(mode = 'folder') {
     return;
   }
 
-  const targetCount = Math.min(500, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25));
+  const targetCount = Math.min(MAX_LIMIT, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25));
   $('limitInput').value = String(targetCount);
+  const autoCycle = $('optAutoCycle').checked;
   const sort = $('sortSelect').value;
   const time = $('timeSelect').value;
   const skipDuplicates = runtime.mode === 'folder' && $('optSkipDuplicates').checked;
   const includeLedger = $('optIncludeLedger').checked;
+
+  runtime.remotePostedIds = new Set();
 
   // Request permission FIRST (before any other await) so Chrome keeps the click gesture.
   let folderScan = { ok: false, perm: 'none', entries: [] };
@@ -765,7 +801,22 @@ async function startBulkDownload(mode = 'folder') {
       }
       await saveTelegramBridgePrefs();
       const ping = await postToIngest(tgCfg, { action: 'ping', user_id: tgCfg.userId });
-      setTelegramStatus(`Ready → ${ping.channel_title || ping.channel_id}`, true);
+      let syncedCount = 0;
+      try {
+        const posted = await postToIngest(tgCfg, { action: 'get_posted_ids', user_id: tgCfg.userId });
+        if (Array.isArray(posted.post_ids)) {
+          for (const pid of posted.post_ids) {
+            if (typeof pid === 'string' && pid) runtime.remotePostedIds.add(pid.toLowerCase());
+          }
+          syncedCount = runtime.remotePostedIds.size;
+        }
+      } catch {
+        // Older bot server without get_posted_ids still works with server-side dedupe.
+      }
+      setTelegramStatus(
+        `Ready → ${ping.channel_title || ping.channel_id} (${syncedCount} already posted)`,
+        true
+      );
       runtime.telegramConfig = tgCfg;
     } catch (err) {
       $('telegramBridgeCard').open = true;
@@ -825,116 +876,97 @@ async function startBulkDownload(mode = 'folder') {
 
   setRunBadge('running', 'Running');
 
+  const feedPlan = autoCycle
+    ? AUTO_FEED_PLAN
+    : [{ sort, time, label: sort === 'top' ? `Top · ${time}` : sort.charAt(0).toUpperCase() + sort.slice(1) }];
+
   const seenRunPostIds = new Set();
-  const seenHtmlUrls = new Set();
-  const seenCursors = new Set();
-  const maxPages = Math.max(15, Math.ceil(targetCount * 0.45));
-  let after = '';
-  let nextHtmlPath = '';
-  let preferHtml = false;
-  let stalePages = 0;
-  let page = 0;
+  const maxPagesPerFeed = Math.max(25, Math.ceil(targetCount * 0.45));
 
   try {
-    while (runtime.stats.saved < targetCount && page < maxPages && !signal.aborted) {
-      await waitWhilePaused(signal);
-      if (signal.aborted) break;
+    for (let feedIdx = 0; feedIdx < feedPlan.length; feedIdx += 1) {
+      if (runtime.stats.saved >= targetCount || signal.aborted) break;
+      const feed = feedPlan[feedIdx];
+      const forceNav = autoCycle && feedIdx > 0;
+      const seenHtmlUrls = new Set();
+      const seenCursors = new Set();
+      let after = '';
+      let nextHtmlPath = '';
+      let preferHtml = false;
+      let stalePages = 0;
+      let page = 0;
 
-      page += 1;
-      const listingUrl = Dedupe.buildSubredditJsonUrl({
-        subreddit: parsed.subreddit,
-        sort,
-        time,
-        after,
-        limit: 100
-      });
-      const htmlPath = nextHtmlPath || buildHtmlListingPath({
-        subreddit: parsed.subreddit,
-        sort,
-        time,
-        after
-      });
-
-      setProgress(runtime.stats.saved, targetCount, `Fetching r/${parsed.subreddit} (${sort}) — page ${page}…`);
-
-      let pageRes;
-      try {
-        pageRes = await fetchListingPage(listingUrl, htmlPath, preferHtml, signal);
-      } catch (fetchErr) {
-        if (fetchErr?.status === 403 && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          appendLog({
-            kind: 'partial',
-            title: `r/${parsed.subreddit}`,
-            permalink: `/r/${parsed.subreddit}/`,
-            detail: 'Switched to live Reddit tab scroll mode',
-            mediaType: 'LIVE'
-          });
-          await runLiveTabHarvest({
-            subreddit: parsed.subreddit,
-            sort,
-            time,
-            targetCount,
-            filters,
-            skipDuplicates,
-            dedupeIndex,
-            seenRunPostIds,
-            signal
-          });
-          break;
-        }
-        throw fetchErr;
+      if (feedPlan.length > 1) {
+        appendLog({
+          kind: 'partial',
+          title: `r/${parsed.subreddit} — ${feed.label}`,
+          permalink: feed.sort === 'top'
+            ? `/r/${parsed.subreddit}/top/?t=${feed.time}`
+            : `/r/${parsed.subreddit}/${feed.sort}/`,
+          detail: `Feed ${feedIdx + 1} of ${feedPlan.length} (${runtime.stats.saved}/${targetCount} new collected, ${runtime.stats.skipped} skipped)`,
+          mediaType: 'FEED'
+        });
       }
 
-      const beforeSeen = seenRunPostIds.size;
+      while (runtime.stats.saved < targetCount && page < maxPagesPerFeed && !signal.aborted) {
+        await waitWhilePaused(signal);
+        if (signal.aborted) break;
 
-      if (pageRes.format === 'html' && typeof pageRes.html === 'string') {
-        preferHtml = true;
-        const parsedHtml = Dedupe.parseShredditHtmlPosts(pageRes.html);
-        if (parsedHtml.posts.length === 0) break;
+        page += 1;
+        const listingUrl = Dedupe.buildSubredditJsonUrl({
+          subreddit: parsed.subreddit,
+          sort: feed.sort,
+          time: feed.time,
+          after,
+          limit: 100
+        });
+        const htmlPath = nextHtmlPath || buildHtmlListingPath({
+          subreddit: parsed.subreddit,
+          sort: feed.sort,
+          time: feed.time,
+          after
+        });
 
-        for (const info of parsedHtml.posts) {
-          if (runtime.stats.saved >= targetCount || signal.aborted) break;
-          await waitWhilePaused(signal);
-          if (signal.aborted) break;
-          const resolved = Media.resolveFromDomFallback(info);
-          await processCandidatePost({
-            rawPost: { is_gallery: info.postType === 'gallery' },
-            resolved,
-            targetCount,
-            filters,
-            skipDuplicates,
-            dedupeIndex,
-            seenRunPostIds,
-            signal
-          });
-        }
+        setProgress(runtime.stats.saved, targetCount, `[${feed.label}] Fetching r/${parsed.subreddit} — page ${page}…`);
 
-        const newPostsThisPage = seenRunPostIds.size - beforeSeen;
-        if (newPostsThisPage === 0) {
-          stalePages += 1;
-        } else {
-          stalePages = 0;
-        }
-
-        // Guard against repeating cursors/URLs in Shreddit HTML pagination -> switch to live tab scroll!
-        const nextUrlCandidate = parsedHtml.nextUrl || '';
-        const nextCursorCandidate = parsedHtml.after || '';
-        const repeatedUrl = nextUrlCandidate && seenHtmlUrls.has(nextUrlCandidate);
-        const repeatedCursor = !nextUrlCandidate && nextCursorCandidate && seenCursors.has(nextCursorCandidate);
-
-        if (stalePages >= 2 || repeatedUrl || repeatedCursor || (!nextUrlCandidate && !nextCursorCandidate)) {
-          if (runtime.stats.saved < targetCount && !signal.aborted && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-            appendLog({
-              kind: 'partial',
-              title: `r/${parsed.subreddit}`,
-              permalink: `/r/${parsed.subreddit}/`,
-              detail: `HTML pagination stopped after page ${page} (${seenRunPostIds.size} seen) — continuing via live tab scroll`,
-              mediaType: 'LIVE'
-            });
+        let pageRes;
+        try {
+          pageRes = await fetchListingPage(listingUrl, htmlPath, preferHtml, signal);
+        } catch (fetchErr) {
+          if (fetchErr?.status === 403 && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
             await runLiveTabHarvest({
               subreddit: parsed.subreddit,
-              sort,
-              time,
+              sort: feed.sort,
+              time: feed.time,
+              feedLabel: feed.label,
+              forceNavigate: forceNav,
+              targetCount,
+              filters,
+              skipDuplicates,
+              dedupeIndex,
+              seenRunPostIds,
+              signal
+            });
+            break;
+          }
+          throw fetchErr;
+        }
+
+        const beforeSeen = seenRunPostIds.size;
+
+        if (pageRes.format === 'html' && typeof pageRes.html === 'string') {
+          preferHtml = true;
+          const parsedHtml = Dedupe.parseShredditHtmlPosts(pageRes.html);
+          if (parsedHtml.posts.length === 0) break;
+
+          for (const info of parsedHtml.posts) {
+            if (runtime.stats.saved >= targetCount || signal.aborted) break;
+            await waitWhilePaused(signal);
+            if (signal.aborted) break;
+            const resolved = Media.resolveFromDomFallback(info);
+            await processCandidatePost({
+              rawPost: { is_gallery: info.postType === 'gallery' },
+              resolved,
               targetCount,
               filters,
               skipDuplicates,
@@ -943,52 +975,82 @@ async function startBulkDownload(mode = 'folder') {
               signal
             });
           }
-          break;
+
+          const newPostsThisPage = seenRunPostIds.size - beforeSeen;
+          if (newPostsThisPage === 0) {
+            stalePages += 1;
+          } else {
+            stalePages = 0;
+          }
+
+          const nextUrlCandidate = parsedHtml.nextUrl || '';
+          const nextCursorCandidate = parsedHtml.after || '';
+          const repeatedUrl = nextUrlCandidate && seenHtmlUrls.has(nextUrlCandidate);
+          const repeatedCursor = !nextUrlCandidate && nextCursorCandidate && seenCursors.has(nextCursorCandidate);
+
+          if (stalePages >= 2 || repeatedUrl || repeatedCursor || (!nextUrlCandidate && !nextCursorCandidate)) {
+            if (runtime.stats.saved < targetCount && !signal.aborted && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+              await runLiveTabHarvest({
+                subreddit: parsed.subreddit,
+                sort: feed.sort,
+                time: feed.time,
+                feedLabel: feed.label,
+                forceNavigate: forceNav,
+                targetCount,
+                filters,
+                skipDuplicates,
+                dedupeIndex,
+                seenRunPostIds,
+                signal
+              });
+            }
+            break;
+          }
+
+          if (nextUrlCandidate) {
+            seenHtmlUrls.add(nextUrlCandidate);
+            nextHtmlPath = nextUrlCandidate;
+          }
+          if (nextCursorCandidate) {
+            seenCursors.add(nextCursorCandidate);
+            after = nextCursorCandidate;
+          }
+        } else {
+          const children = pageRes.data?.data?.children;
+          if (!Array.isArray(children) || children.length === 0) break;
+          const nextAfter = pageRes.data?.data?.after || '';
+
+          for (const child of children) {
+            if (runtime.stats.saved >= targetCount || signal.aborted) break;
+            await waitWhilePaused(signal);
+            if (signal.aborted) break;
+
+            const rawPost = child?.data;
+            if (!rawPost || (rawPost.stickied && page === 1 && !rawPost.url)) continue;
+            const resolved = Media.resolvePostFromJson(rawPost);
+            await processCandidatePost({
+              rawPost,
+              resolved,
+              targetCount,
+              filters,
+              skipDuplicates,
+              dedupeIndex,
+              seenRunPostIds,
+              signal
+            });
+          }
+
+          const newPostsThisPage = seenRunPostIds.size - beforeSeen;
+          if (newPostsThisPage === 0) stalePages += 1;
+          else stalePages = 0;
+
+          if (!nextAfter || seenCursors.has(nextAfter) || stalePages >= 3) break;
+          seenCursors.add(nextAfter);
+          after = nextAfter;
         }
 
-        if (nextUrlCandidate) {
-          seenHtmlUrls.add(nextUrlCandidate);
-          nextHtmlPath = nextUrlCandidate;
-        }
-        if (nextCursorCandidate) {
-          seenCursors.add(nextCursorCandidate);
-          after = nextCursorCandidate;
-        }
-      } else {
-        const children = pageRes.data?.data?.children;
-        if (!Array.isArray(children) || children.length === 0) break;
-        const nextAfter = pageRes.data?.data?.after || '';
-
-        for (const child of children) {
-          if (runtime.stats.saved >= targetCount || signal.aborted) break;
-          await waitWhilePaused(signal);
-          if (signal.aborted) break;
-
-          const rawPost = child?.data;
-          if (!rawPost || (rawPost.stickied && page === 1 && !rawPost.url)) continue;
-          const resolved = Media.resolvePostFromJson(rawPost);
-          await processCandidatePost({
-            rawPost,
-            resolved,
-            targetCount,
-            filters,
-            skipDuplicates,
-            dedupeIndex,
-            seenRunPostIds,
-            signal
-          });
-        }
-
-        const newPostsThisPage = seenRunPostIds.size - beforeSeen;
-        if (newPostsThisPage === 0) stalePages += 1;
-        else stalePages = 0;
-
-        if (!nextAfter || seenCursors.has(nextAfter) || stalePages >= 3) break;
-        seenCursors.add(nextAfter);
-        after = nextAfter;
+        await delay(REQUEST_GAP_MS, signal);
       }
-
-      await delay(REQUEST_GAP_MS, signal);
     }
 
     if (runtime.mode === 'telegram' && runtime.telegramQueue.length > 0) {
@@ -1060,6 +1122,7 @@ async function init() {
     $('subredditInput').value = prefs.subredditInput || '';
     $('sortSelect').value = prefs.sort || 'hot';
     $('timeSelect').value = prefs.time || 'month';
+    $('optAutoCycle').checked = prefs.autoCycle !== false;
     $('limitInput').value = String(prefs.limit || 25);
     $('fltImages').checked = prefs.images !== false;
     $('fltGalleries').checked = prefs.galleries !== false;
@@ -1100,6 +1163,11 @@ async function init() {
     savePrefs();
   });
 
+  $('optAutoCycle').addEventListener('change', () => {
+    syncAutoCycleUI();
+    savePrefs();
+  });
+
   $('openRedditTabBtn').addEventListener('click', async () => {
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
       try {
@@ -1115,7 +1183,7 @@ async function init() {
 
   $('limitInput').addEventListener('input', () => {
     if (!runtime.running) {
-      const val = Math.min(500, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25));
+      const val = Math.min(MAX_LIMIT, Math.max(1, Number.parseInt($('limitInput').value, 10) || 25));
       $('progressText').textContent = `0 / ${val}`;
     }
   });

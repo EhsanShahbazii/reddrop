@@ -21,7 +21,7 @@
             <span class="dot yellow"></span>
             <span class="dot green"></span>
           </div>
-          <span class="version-pill">v1.4.0</span>
+          <span class="version-pill">v1.4.1</span>
         </div>
 
         <div class="sidebar-brand">
@@ -46,13 +46,20 @@
         </div>
 
         <div class="field">
-          <span class="field-label">Sort</span>
-          <div class="segmented lg-glass-well" role="radiogroup" aria-label="Sort order">
+          <div class="sort-header">
+            <span class="field-label">Sort</span>
+            <label class="auto-cycle-toggle" for="optAutoCycle" title="Automatically sweep Hot, New, Top (Today → All Time), and Rising until target count is reached">
+              <input id="optAutoCycle" type="checkbox" checked>
+              <span>Auto-cycle all</span>
+            </label>
+          </div>
+          <div id="sortSegmented" class="segmented lg-glass-well" role="radiogroup" aria-label="Sort order">
             <button type="button" class="seg-btn" data-sort="hot" aria-pressed="true">Hot</button>
             <button type="button" class="seg-btn" data-sort="new" aria-pressed="false">New</button>
             <button type="button" class="seg-btn" data-sort="top" aria-pressed="false">Top</button>
             <button type="button" class="seg-btn" data-sort="rising" aria-pressed="false">Rising</button>
           </div>
+          <span id="autoCycleHint" class="field-hint">Auto sweeps Hot → New → Top (Day/Week/Month/Year/All) → Rising.</span>
           <select id="sortSelect" class="sr-only" tabindex="-1" aria-hidden="true">
             <option value="hot">Hot</option>
             <option value="new">New</option>
@@ -75,12 +82,12 @@
         <div class="field">
           <label class="field-label" for="limitInput">Posts to Download</label>
           <div class="limit-row">
-            <input id="limitInput" class="text-input lg-glass-well limit-input" type="number" min="1" max="500" value="25">
+            <input id="limitInput" class="text-input lg-glass-well limit-input" type="number" min="1" max="2000" value="25">
             <div class="quick-pills" role="group" aria-label="Quick post counts">
-              <button type="button" class="lg-btn-glass pill-btn" data-limit="10">10</button>
               <button type="button" class="lg-btn-glass pill-btn" data-limit="25">25</button>
-              <button type="button" class="lg-btn-glass pill-btn" data-limit="50">50</button>
               <button type="button" class="lg-btn-glass pill-btn" data-limit="100">100</button>
+              <button type="button" class="lg-btn-glass pill-btn" data-limit="250">250</button>
+              <button type="button" class="lg-btn-glass pill-btn" data-limit="500">500</button>
             </div>
           </div>
         </div>

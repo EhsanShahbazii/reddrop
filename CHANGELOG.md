@@ -4,6 +4,12 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-21
+
+### Added
+- **Auto-cycle all feeds** — One toggle automatically sweeps `Hot → New → Top (Today, This Week, This Month, This Year, All Time) → Rising` until the requested count of brand-new posts is reached (works in both local folder and Telegram Bot Bridge modes), with `limit` raised to `2,000`.
+- **Automatic Telegram duplicate sync** — Before collecting in Telegram mode, the dashboard fetches already-uploaded post IDs from `ingest.php` (`action: "get_posted_ids"`) and skips them right in the browser so only brand-new posts count toward your target and get queued.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added
