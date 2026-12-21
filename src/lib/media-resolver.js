@@ -635,6 +635,19 @@
     };
   }
 
+  function canonicalRedditMediaId(parsed) {
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'i.redd.it' && host !== 'preview.redd.it' && host !== 'external-preview.redd.it') {
+      return '';
+    }
+    const baseName = parsed.pathname.replace(/^\/+/, '').toLowerCase();
+    if (!baseName) return '';
+    // Normalize slug-v0-<id>.ext -> <id> and strip extension so preview/raw/jpeg variants collide cleanly.
+    const v0Match = baseName.match(/-v0-([a-z0-9]+)(?:\.[a-z0-9]{2,5})?$/);
+    if (v0Match) return v0Match[1];
+    return baseName.replace(/\.(?:jpe?g|pjpg|png|webp|gif|avif|bmp)$/, '');
+  }
+
   function resolveFromDomFallback(domInfo) {
     if (!domInfo || typeof domInfo !== 'object') return { post: {}, images: [] };
 
@@ -703,17 +716,33 @@
       addUnique(rawUrls, decodeHtmlEntities(domInfo.contentHref));
     }
 
+    // Prefer non-blurred direct i.redd.it and non-slug preview URLs ahead of slug-v0 or blurred copies.
+    const urlPriority = (u) => {
+      const blurPenalty = /[?&]blur=/i.test(u) ? 10 : 0;
+      const parsedUrl = safeParseUrl(u);
+      if (!parsedUrl) return blurPenalty + 9;
+      const host = parsedUrl.hostname.toLowerCase();
+      if (host === 'i.redd.it') return blurPenalty;
+      if (host === 'preview.redd.it') {
+        return blurPenalty + (/-v0-/i.test(parsedUrl.pathname) ? 2 : 1);
+      }
+      if (host === 'external-preview.redd.it') return blurPenalty + 3;
+      return blurPenalty + 1;
+    };
+    rawUrls.sort((a, b) => urlPriority(a) - urlPriority(b));
+
     const seenKeys = new Set();
+    const seenPrimaryCandidates = new Set();
     const images = [];
 
     for (const url of rawUrls) {
       const parsed = safeParseUrl(url);
       if (!parsed) continue;
-      const dedupeKey = isRedditMediaHost(parsed.hostname.toLowerCase())
-        ? parsed.pathname.toLowerCase()
+      const redditId = canonicalRedditMediaId(parsed);
+      const dedupeKey = redditId
+        ? `redd:${redditId}`
         : `${parsed.hostname.toLowerCase()}${parsed.pathname.toLowerCase()}`;
       if (seenKeys.has(dedupeKey)) continue;
-      seenKeys.add(dedupeKey);
 
       const isExternalPreview = parsed.hostname.toLowerCase() === 'external-preview.redd.it';
       const canUseContentHref =
@@ -724,16 +753,22 @@
       const built = buildImageCandidates(url, {
         originalUrl: canUseContentHref ? domInfo.contentHref : ''
       });
-      if (built.candidates.length > 0) {
-        images.push({
-          index: images.length,
-          kind: 'image',
-          candidates: built.candidates,
-          extHint: built.extHint,
-          isAnimated: built.isAnimated,
-          caption: ''
-        });
-      }
+      if (built.candidates.length === 0) continue;
+
+      // Second safety net: never allow two items whose primary resolved candidate URLs collide.
+      const primaryNorm = built.candidates[0].toLowerCase();
+      if (seenPrimaryCandidates.has(primaryNorm)) continue;
+
+      seenKeys.add(dedupeKey);
+      seenPrimaryCandidates.add(primaryNorm);
+      images.push({
+        index: images.length,
+        kind: 'image',
+        candidates: built.candidates,
+        extHint: built.extHint,
+        isAnimated: built.isAnimated,
+        caption: ''
+      });
     }
 
     if (images.length === 0 && videoItems.length > 0) {

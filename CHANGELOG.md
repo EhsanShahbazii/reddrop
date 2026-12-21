@@ -4,6 +4,12 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-21
+
+### Fixed
+- **Eliminated duplicate `_01` + `_02` downloads of the same image** — Reddit renders both a blurred background copy / `-v0-` slug preview and the foreground copy inside `<shreddit-post>`. `resolveFromDomFallback()` now canonicalizes Reddit media IDs (stripping `-v0-` slugs and normalizing extensions), prioritizes non-blurred URLs, and deduplicates resolved primary candidate URLs. Added a final resolved-URL dedupe guard in `service-worker.js`, and filtered out `role="presentation"` / `aria-hidden="true"` / `blur=` / background `<img>` elements in both `parseShredditHtmlPosts()` and `content.js`.
+- **Fixed `author-id` (`t2_...`) leaking into filenames as post ID** — Changed `extractXmlAttr()` in `src/lib/dedupe.js` from `\b` to `(?:^|\s)` so `id` never matches `author-id` or `subreddit-id`, and prioritized permalink post IDs (`t3_...`) over non-post identifiers in both `dedupe.js` and `content.js`.
+
 ## [1.3.1] - 2026-12-21
 
 ### Fixed

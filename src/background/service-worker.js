@@ -326,6 +326,7 @@ async function handleSavePost(message, sender) {
   let failed = 0;
   let videoMutedFallback = false;
   const errors = [];
+  const seenResolvedUrls = new Set();
 
   for (let i = 0; i < total; i += 1) {
     const item = images[i];
@@ -350,6 +351,13 @@ async function handleSavePost(message, sender) {
           errors.push(`Item ${fileIndex + 1}: no reachable URL`);
           continue;
         }
+
+        const resolvedKey = resolved.url.toLowerCase();
+        if (seenResolvedUrls.has(resolvedKey)) {
+          // Safety net: skip duplicate resolved URL inside the same post.
+          continue;
+        }
+        seenResolvedUrls.add(resolvedKey);
 
         const filename = Media.buildDownloadPath({
           subreddit: post.subreddit || 'reddit',

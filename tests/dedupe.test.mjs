@@ -226,3 +226,19 @@ test('single-post filename does not falsely mark a multi-slide gallery as alread
   assert.equal(res.action, 'download');
   assert.equal(res.itemsToDownload.length, 2);
 });
+
+test('parseShredditHtmlPosts ignores author-id t2_ attributes and blurred background imgs', () => {
+  const html = `
+    <shreddit-post author-id="t2_example01" id="t3_real99" post-type="image"
+      content-href="https://i.redd.it/realimg.jpg"
+      permalink="/r/pics/comments/real99/portrait/" post-title="Portrait">
+      <img role="presentation" class="blur-bg" src="https://preview.redd.it/portrait-v0-realimg.jpg?blur=40&amp;s=1" />
+      <img class="media-lightbox-img" src="https://preview.redd.it/realimg.jpg?width=1080&amp;s=2" />
+    </shreddit-post>
+  `;
+  const parsed = Dedupe.parseShredditHtmlPosts(html);
+  assert.equal(parsed.posts.length, 1);
+  assert.equal(parsed.posts[0].postId, 'real99');
+  assert.equal(parsed.posts[0].mediaUrls.length, 1);
+  assert.equal(parsed.posts[0].mediaUrls[0], 'https://preview.redd.it/realimg.jpg?width=1080&s=2');
+});

@@ -361,6 +361,24 @@ test('resolveFromDomFallback deduplicates preview and i.redd.it URLs and strips 
   assert.equal(resolved.images[1].candidates[0], 'https://i.redd.it/dog2.png');
 });
 
+test('resolveFromDomFallback collapses slug-v0, raw, jpeg, and blurred duplicate copies of the same photo', () => {
+  const resolved = Media.resolveFromDomFallback({
+    postId: 'demo3b4',
+    title: 'Sample photo',
+    subreddit: 'pics',
+    contentHref: 'https://i.redd.it/abc123def.jpeg',
+    mediaUrls: [
+      'https://preview.redd.it/sample-photo-v0-abc123def.jpeg?width=640&blur=40&auto=webp&s=blur1',
+      'https://preview.redd.it/sample-photo-v0-abc123def.jpeg?width=1080&auto=webp&s=sharp1',
+      'https://preview.redd.it/abc123def.jpg?width=640&auto=webp&s=raw2',
+      'https://i.redd.it/abc123def.jpeg'
+    ]
+  });
+
+  assert.equal(resolved.images.length, 1);
+  assert.equal(resolved.images[0].candidates[0], 'https://i.redd.it/abc123def.jpeg');
+});
+
 test('needsJsonLookup skips network lookup only for direct single-image posts', () => {
   assert.equal(
     Media.needsJsonLookup({

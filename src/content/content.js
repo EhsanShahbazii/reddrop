@@ -667,8 +667,11 @@
     const results = [];
     for (const img of candidates) {
       if (img.closest('shreddit-comment')) continue;
+      if (img.getAttribute('role') === 'presentation' || img.getAttribute('aria-hidden') === 'true') continue;
+      const cls = typeof img.className === 'string' ? img.className : '';
+      if (/\bblur|background\b/i.test(cls)) continue;
       const src = extractBestImgSrc(img);
-      if (!src || Media.isAvatarOrStaticAsset(src)) continue;
+      if (!src || Media.isAvatarOrStaticAsset(src) || /[?&]blur=/i.test(src)) continue;
       results.push({ img, src });
     }
     return results;
@@ -757,11 +760,11 @@
     const contentHref = Media.decodeHtmlEntities(post.getAttribute('content-href') || '');
     const permalink = post.getAttribute('permalink') || '';
     const permalinkMatch = permalink.match(/\/comments\/([a-z0-9]+)/i);
+    const attrId = post.getAttribute('id') || post.getAttribute('thing-id') || post.getAttribute('data-fullname') || '';
+    const validAttrId = attrId && !/^t[012456]_/i.test(attrId) ? attrId : '';
     const postId = Media.cleanPostId(
-      post.getAttribute('id') ||
-      post.getAttribute('thing-id') ||
-      post.getAttribute('data-fullname') ||
       (permalinkMatch ? permalinkMatch[1] : '') ||
+      validAttrId ||
       permalink ||
       ''
     );

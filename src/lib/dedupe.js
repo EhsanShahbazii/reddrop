@@ -333,7 +333,8 @@
   }
 
   function extractXmlAttr(tagStr, attrName) {
-    const regex = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+    // Require start-of-string or whitespace before attribute name so "id" never matches "author-id" or "subreddit-id".
+    const regex = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
     const m = tagStr.match(regex);
     if (!m) return '';
     const raw = m[1] !== undefined ? m[1] : m[2];
@@ -393,10 +394,10 @@
 
       const permalink = extractXmlAttr(attrs, 'permalink');
       const pMatch = permalink.match(/\/comments\/([a-z0-9]+)/i);
-      const rawId =
-        extractXmlAttr(attrs, 'id') ||
-        extractXmlAttr(attrs, 'thing-id') ||
-        (pMatch ? pMatch[1] : '');
+      const attrId = extractXmlAttr(attrs, 'id') || extractXmlAttr(attrs, 'thing-id');
+      // Only trust post IDs (t3_... or bare permalink ID), never author/subreddit IDs (t2_..., t5_...).
+      const validAttrId = attrId && !/^t[012456]_/i.test(attrId) ? attrId : '';
+      const rawId = (pMatch ? pMatch[1] : '') || validAttrId;
       const postId = rawId.replace(/^t3_/i, '').trim();
       if (!postId || seen.has(postId)) continue;
       seen.add(postId);
@@ -423,12 +424,19 @@
       let im;
       while ((im = imgRegex.exec(inner)) !== null) {
         const iAttrs = im[1];
+        const iClass = extractXmlAttr(iAttrs, 'class');
+        const iRole = extractXmlAttr(iAttrs, 'role');
+        const iAriaHidden = extractXmlAttr(iAttrs, 'aria-hidden');
+        if (iRole === 'presentation' || iAriaHidden === 'true' || /\bblur|background\b/i.test(iClass)) {
+          continue;
+        }
         const srcset = extractXmlAttr(iAttrs, 'srcset') || extractXmlAttr(iAttrs, 'data-lazy-srcset');
         const src = extractXmlAttr(iAttrs, 'data-lazy-src') || extractXmlAttr(iAttrs, 'src');
         const picked = srcset
           ? (srcset.split(/,\s+(?=https?:\/\/|\/)/).pop()?.trim().split(/\s+/)[0] || src)
           : src;
         if (!picked) continue;
+        if (/[?&]blur=/i.test(picked)) continue;
         if (/redditstatic\.com|styles\.redditmedia\.com|emoji\.redditmedia\.com|avatar|snoovatar|award_images|communityicon|pixel/i.test(picked)) continue;
         if (!mediaUrls.includes(picked)) mediaUrls.push(picked);
       }
