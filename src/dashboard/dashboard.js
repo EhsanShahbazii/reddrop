@@ -5,6 +5,7 @@ const Dedupe = globalThis.ReddropDedupe;
 const HandleStore = globalThis.ReddropHandleStore;
 
 const DASHBOARD_PREFS_KEY = 'dashboardPrefs';
+const TELEGRAM_PREFS_KEY = 'telegramBridge';
 const DEFAULT_PREFS = {
   subredditInput: '',
   sort: 'hot',
@@ -17,6 +18,12 @@ const DEFAULT_PREFS = {
   skipDuplicates: true,
   includeLedger: false
 };
+const DEFAULT_TELEGRAM_PREFS = {
+  ingestUrl: '',
+  ingestToken: '',
+  userId: ''
+};
+const TELEGRAM_BATCH_SIZE = 25;
 
 const MAX_LOG_ITEMS = 250;
 const REQUEST_GAP_MS = 650;
@@ -25,6 +32,9 @@ const POST_GAP_MS = 220;
 const runtime = {
   running: false,
   paused: false,
+  mode: 'folder',
+  telegramQueue: [],
+  telegramConfig: null,
   abortController: null,
   linkedHandle: null,
   folderEntries: [],
@@ -240,6 +250,144 @@ async function savePrefs() {
   });
 }
 
+function getTelegramBridgeConfig() {
+  return {
+    ingestUrl: $('tgIngestUrl').value.trim(),
+    ingestToken: $('tgIngestToken').value.trim(),
+    userId: Number.parseInt($('tgUserId').value.trim(), 10) || 0
+  };
+}
+
+async function saveTelegramBridgePrefs() {
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+  const cfg = getTelegramBridgeConfig();
+  await chrome.storage.local.set({
+    [TELEGRAM_PREFS_KEY]: {
+      ingestUrl: cfg.ingestUrl,
+      ingestToken: cfg.ingestToken,
+      userId: cfg.userId > 0 ? String(cfg.userId) : ''
+    }
+  });
+}
+
+function setTelegramStatus(text, connected = false) {
+  $('tgStatusText').textContent = text;
+  const badge = $('tgBridgeBadge');
+  badge.textContent = connected ? 'Connected' : 'Optional';
+  badge.classList.toggle('connected', connected);
+}
+
+function buildOriginPattern(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  if (parsed.protocol === 'http:' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+    return null;
+  }
+  return `${parsed.protocol}//${parsed.hostname}/*`;
+}
+
+async function ensureOriginPermission(rawUrl) {
+  const pattern = buildOriginPattern(rawUrl);
+  if (!pattern) {
+    throw new Error('Use an https:// URL (or http://127.0.0.1 / http://localhost for local testing).');
+  }
+  if (typeof chrome === 'undefined' || !chrome.permissions?.request) {
+    return true;
+  }
+  const has = await chrome.permissions.contains({ origins: [pattern] });
+  if (has) return true;
+  return chrome.permissions.request({ origins: [pattern] });
+}
+
+async function postToIngest(cfg, body) {
+  const res = await fetch(cfg.ingestUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Reddrop-Token': cfg.ingestToken
+    },
+    body: JSON.stringify(body)
+  });
+  let json = null;
+  try {
+    json = await res.json();
+  } catch {
+    json = null;
+  }
+  if (!res.ok || !json?.ok) {
+    throw new Error(json?.error || `Ingest endpoint returned HTTP ${res.status}`);
+  }
+  return json;
+}
+
+async function testTelegramConnection() {
+  const cfg = getTelegramBridgeConfig();
+  if (!cfg.ingestUrl || !cfg.ingestToken || cfg.userId <= 0) {
+    setTelegramStatus('Enter Ingest URL, Token, and numeric Telegram User ID.', false);
+    return;
+  }
+  try {
+    const granted = await ensureOriginPermission(cfg.ingestUrl);
+    if (!granted) {
+      setTelegramStatus('Host permission denied by browser.', false);
+      return;
+    }
+    await saveTelegramBridgePrefs();
+    setTelegramStatus('Testing connection…', false);
+    const res = await postToIngest(cfg, { action: 'ping', user_id: cfg.userId });
+    setTelegramStatus(`Ready → ${res.channel_title || res.channel_id}`, true);
+  } catch (err) {
+    setTelegramStatus(err?.message || 'Connection failed', false);
+  }
+}
+
+function serializePostForTelegram(resolved, mediaType) {
+  const items = [];
+  for (const item of resolved.images || []) {
+    if (!item || item.kind === 'video') continue;
+    const candidates = Array.isArray(item.candidates) ? item.candidates.filter((u) => typeof u === 'string' && u.length > 0) : [];
+    if (candidates.length === 0) continue;
+    items.push({
+      candidates,
+      isGif: Boolean(item.isAnimated) || item.extHint === 'gif',
+      extHint: item.extHint || 'jpg'
+    });
+  }
+  if (items.length === 0) return null;
+  return {
+    id: resolved.post.id,
+    title: resolved.post.title || '',
+    subreddit: resolved.post.subreddit || 'reddit',
+    permalink: resolved.post.permalink || '',
+    kind: mediaType === 'gallery' || items.length > 1 ? 'gallery' : (items[0].isGif ? 'gif' : 'image'),
+    items
+  };
+}
+
+async function flushTelegramQueue(subreddit, force = false) {
+  if (!runtime.telegramConfig || runtime.telegramQueue.length === 0) return;
+  if (!force && runtime.telegramQueue.length < TELEGRAM_BATCH_SIZE) return;
+
+  const batch = runtime.telegramQueue.splice(0, runtime.telegramQueue.length);
+  const res = await postToIngest(runtime.telegramConfig, {
+    user_id: runtime.telegramConfig.userId,
+    subreddit,
+    posts: batch
+  });
+  appendLog({
+    kind: 'saved',
+    title: `Telegram job #${res.job_id}`,
+    permalink: `/r/${subreddit}/`,
+    detail: `Queued ${res.queued_posts} post${res.queued_posts === 1 ? '' : 's'} → ${res.channel_title || res.channel_id}`,
+    mediaType: 'TG'
+  });
+}
+
 async function fetchListingPage(url, htmlPath, preferHtml, signal) {
   let attempt = 0;
   while (attempt < 2) {
@@ -325,6 +473,25 @@ async function processCandidatePost({
     runtime.stats.filtered += 1;
     updateStatsUI();
     return false;
+  }
+
+  if (runtime.mode === 'telegram') {
+    const serialized = serializePostForTelegram(resolved, mediaType);
+    if (!serialized) {
+      runtime.stats.filtered += 1;
+      updateStatsUI();
+      return false;
+    }
+    runtime.telegramQueue.push(serialized);
+    runtime.stats.saved += 1;
+    updateStatsUI();
+    setProgress(
+      runtime.stats.saved,
+      targetCount,
+      `Collecting for Telegram (${mediaType}): ${(resolved.post.title || postId).slice(0, 50)}`
+    );
+    await flushTelegramQueue(resolved.post.subreddit || runtime.lastSubreddit || 'reddit', false);
+    return true;
   }
 
   const dedupeDecision = skipDuplicates
@@ -520,6 +687,7 @@ function syncSortSegmented(sortVal) {
 function setRunningControls(isRunning) {
   runtime.running = isRunning;
   $('startBtn').disabled = isRunning;
+  $('sendTelegramBtn').disabled = isRunning;
   $('pauseBtn').hidden = !isRunning;
   $('stopBtn').hidden = !isRunning;
   $('subredditInput').disabled = isRunning;
@@ -532,7 +700,7 @@ function setRunningControls(isRunning) {
   }
 }
 
-async function startBulkDownload() {
+async function startBulkDownload(mode = 'folder') {
   if (runtime.running) return;
 
   const rawInput = $('subredditInput').value.trim();
@@ -549,6 +717,9 @@ async function startBulkDownload() {
   hint.classList.remove('error');
   $('accessBanner').hidden = true;
   runtime.lastSubreddit = parsed.subreddit;
+  runtime.mode = mode === 'telegram' ? 'telegram' : 'folder';
+  runtime.telegramQueue = [];
+  runtime.telegramConfig = null;
   if (parsed.sortFromUrl) syncSortSegmented(parsed.sortFromUrl);
   if (parsed.timeFromUrl) {
     $('timeSelect').value = parsed.timeFromUrl;
@@ -558,11 +729,13 @@ async function startBulkDownload() {
   const filters = {
     images: $('fltImages').checked,
     galleries: $('fltGalleries').checked,
-    videos: $('fltVideos').checked,
+    videos: runtime.mode === 'telegram' ? false : $('fltVideos').checked,
     gifs: $('fltGifs').checked
   };
   if (!filters.images && !filters.galleries && !filters.videos && !filters.gifs) {
-    hint.textContent = 'Select at least one media type to download.';
+    hint.textContent = runtime.mode === 'telegram'
+      ? 'Select Images, Galleries, or GIFs to send to Telegram.'
+      : 'Select at least one media type to download.';
     hint.classList.add('error');
     return;
   }
@@ -571,12 +744,35 @@ async function startBulkDownload() {
   $('limitInput').value = String(targetCount);
   const sort = $('sortSelect').value;
   const time = $('timeSelect').value;
-  const skipDuplicates = $('optSkipDuplicates').checked;
+  const skipDuplicates = runtime.mode === 'folder' && $('optSkipDuplicates').checked;
   const includeLedger = $('optIncludeLedger').checked;
 
-  // Scan the linked folder FIRST (before any other await) so Chrome keeps the click gesture for requestPermission().
+  // Request permission FIRST (before any other await) so Chrome keeps the click gesture.
   let folderScan = { ok: false, perm: 'none', entries: [] };
-  if (skipDuplicates && runtime.linkedHandle) {
+  if (runtime.mode === 'telegram') {
+    const tgCfg = getTelegramBridgeConfig();
+    if (!tgCfg.ingestUrl || !tgCfg.ingestToken || tgCfg.userId <= 0) {
+      $('telegramBridgeCard').open = true;
+      setTelegramStatus('Fill Ingest URL, Token, and User ID first.', false);
+      return;
+    }
+    try {
+      const granted = await ensureOriginPermission(tgCfg.ingestUrl);
+      if (!granted) {
+        $('telegramBridgeCard').open = true;
+        setTelegramStatus('Host permission denied by browser.', false);
+        return;
+      }
+      await saveTelegramBridgePrefs();
+      const ping = await postToIngest(tgCfg, { action: 'ping', user_id: tgCfg.userId });
+      setTelegramStatus(`Ready → ${ping.channel_title || ping.channel_id}`, true);
+      runtime.telegramConfig = tgCfg;
+    } catch (err) {
+      $('telegramBridgeCard').open = true;
+      setTelegramStatus(err?.message || 'Telegram bridge connection failed', false);
+      return;
+    }
+  } else if (skipDuplicates && runtime.linkedHandle) {
     folderScan = await scanLinkedFolder(runtime.linkedHandle, true);
   }
 
@@ -795,22 +991,30 @@ async function startBulkDownload() {
       await delay(REQUEST_GAP_MS, signal);
     }
 
+    if (runtime.mode === 'telegram' && runtime.telegramQueue.length > 0) {
+      await flushTelegramQueue(parsed.subreddit, true);
+    }
+
     if (signal.aborted) {
       setRunBadge('paused', 'Stopped');
-      setProgress(runtime.stats.saved, targetCount, `Stopped — ${runtime.stats.saved} saved, ${runtime.stats.skipped} duplicates skipped.`);
+      setProgress(runtime.stats.saved, targetCount, `Stopped — ${runtime.stats.saved} ${runtime.mode === 'telegram' ? 'queued to Telegram' : 'saved'}, ${runtime.stats.skipped} duplicates skipped.`);
     } else if (runtime.stats.saved < targetCount) {
       setRunBadge('done', 'Finished');
       setProgress(
         runtime.stats.saved,
         targetCount,
-        `Reached end of available posts — ${runtime.stats.saved} saved, ${runtime.stats.skipped} duplicates skipped.`
+        runtime.mode === 'telegram'
+          ? `Sent ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} to Telegram Bot queue.`
+          : `Reached end of available posts — ${runtime.stats.saved} saved, ${runtime.stats.skipped} duplicates skipped.`
       );
     } else {
       setRunBadge('done', 'Complete');
       setProgress(
         runtime.stats.saved,
         targetCount,
-        `Done! Saved ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} (${runtime.stats.skipped} duplicate${runtime.stats.skipped === 1 ? '' : 's'} skipped).`
+        runtime.mode === 'telegram'
+          ? `Done! Queued ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} to Telegram Bot.`
+          : `Done! Saved ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} (${runtime.stats.skipped} duplicate${runtime.stats.skipped === 1 ? '' : 's'} skipped).`
       );
     }
   } catch (err) {
@@ -845,9 +1049,14 @@ async function init() {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     const stored = await chrome.storage.local.get({
       [DASHBOARD_PREFS_KEY]: DEFAULT_PREFS,
+      [TELEGRAM_PREFS_KEY]: DEFAULT_TELEGRAM_PREFS,
       organizeBySubreddit: false
     });
     const prefs = { ...DEFAULT_PREFS, ...(stored[DASHBOARD_PREFS_KEY] || {}) };
+    const tgPrefs = { ...DEFAULT_TELEGRAM_PREFS, ...(stored[TELEGRAM_PREFS_KEY] || {}) };
+    $('tgIngestUrl').value = tgPrefs.ingestUrl || '';
+    $('tgIngestToken').value = tgPrefs.ingestToken || '';
+    $('tgUserId').value = tgPrefs.userId || '';
     $('subredditInput').value = prefs.subredditInput || '';
     $('sortSelect').value = prefs.sort || 'hot';
     $('timeSelect').value = prefs.time || 'month';
@@ -966,7 +1175,12 @@ async function init() {
     updateFolderUI();
   });
 
-  $('startBtn').addEventListener('click', () => startBulkDownload());
+  $('startBtn').addEventListener('click', () => startBulkDownload('folder'));
+  $('sendTelegramBtn').addEventListener('click', () => startBulkDownload('telegram'));
+  $('tgTestBtn').addEventListener('click', () => testTelegramConnection());
+  for (const tgId of ['tgIngestUrl', 'tgIngestToken', 'tgUserId']) {
+    $(tgId).addEventListener('change', () => saveTelegramBridgePrefs());
+  }
 
   $('pauseBtn').addEventListener('click', () => {
     if (!runtime.running) return;

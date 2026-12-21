@@ -21,7 +21,7 @@
             <span class="dot yellow"></span>
             <span class="dot green"></span>
           </div>
-          <span class="version-pill">v1.3.3</span>
+          <span class="version-pill">v1.4.0</span>
         </div>
 
         <div class="sidebar-brand">
@@ -136,6 +136,25 @@
           </label>
         </div>
 
+        <details id="telegramBridgeCard" class="telegram-card lg-glass-well">
+          <summary class="tg-summary">
+            <span>Telegram Bot Bridge</span>
+            <span id="tgBridgeBadge" class="tg-pill">Optional</span>
+          </summary>
+          <div class="tg-body">
+            <label class="tg-label" for="tgIngestUrl">Ingest URL</label>
+            <input id="tgIngestUrl" class="text-input lg-glass-well tg-input" type="url" placeholder="https://bot.example.com/ingest.php" autocomplete="off" spellcheck="false">
+            <label class="tg-label" for="tgIngestToken">Ingest Token</label>
+            <input id="tgIngestToken" class="text-input lg-glass-well tg-input" type="password" placeholder="webhook_secret or ingest_token" autocomplete="off" spellcheck="false">
+            <label class="tg-label" for="tgUserId">Telegram User ID</label>
+            <input id="tgUserId" class="text-input lg-glass-well tg-input" type="text" inputmode="numeric" placeholder="123456789" autocomplete="off">
+            <div class="tg-actions">
+              <button id="tgTestBtn" class="lg-btn-glass small-btn" type="button">Test Connection</button>
+              <span id="tgStatusText" class="dedupe-detail">Connect to push posts to your channel.</span>
+            </div>
+          </div>
+        </details>
+
         <div class="cta-row">
           <button id="startBtn" class="lg-btn-filled primary-btn" type="button">
             <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -146,6 +165,12 @@
           <button id="pauseBtn" class="lg-btn-glass ctrl-btn" type="button" hidden>Pause</button>
           <button id="stopBtn" class="lg-btn-glass ctrl-btn danger-btn" type="button" hidden>Stop</button>
         </div>
+        <button id="sendTelegramBtn" class="lg-btn-glass tg-send-btn" type="button">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+          </svg>
+          <span>Send to Telegram Bot</span>
+        </button>
       </aside>
 
       <!-- Main Glass Workspace -->

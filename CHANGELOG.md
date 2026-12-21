@@ -4,6 +4,11 @@ All notable changes to **Reddrop** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-21
+
+### Added
+- **Telegram Bot Bridge in Bulk Dashboard** — Added an optional collapsible `Telegram Bot Bridge` card and `Send to Telegram Bot` button in the dashboard. Reuses the exact same authenticated Reddit tab / HTML / live-scroll collection pipeline to push images, galleries, and GIFs securely (via `X-Reddrop-Token` and `optional_host_permissions` requested per origin on click) to a self-hosted `reddrop-bot` `ingest.php` endpoint.
+
 ## [1.3.3] - 2026-12-21
 
 ### Changed & Fixed
