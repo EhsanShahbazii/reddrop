@@ -21,7 +21,7 @@ const DEFAULT_PREFS = {
   crawlAuthors: false,
   sameSubOnly: false
 };
-const MAX_LIMIT = 5000;
+const MAX_LIMIT = 100000;
 const AUTO_FEED_PLAN = [
   { sort: 'hot', time: 'month', label: 'Hot' },
   { sort: 'new', time: 'month', label: 'New' },
