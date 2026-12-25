@@ -515,15 +515,17 @@ async function executeMainWorldFetch(tabId, pathAndQuery, acceptKind = 'json') {
             }
           });
           const retryAfter = res.headers.get('retry-after') || '';
+          const ratelimitRemaining = res.headers.get('x-ratelimit-remaining') || '';
+          const ratelimitReset = res.headers.get('x-ratelimit-reset') || '';
           if (!res.ok) {
-            return { ok: false, status: res.status, retryAfter, format: kind };
+            return { ok: false, status: res.status, retryAfter, ratelimitRemaining, ratelimitReset, format: kind };
           }
           if (isJson) {
             const data = await res.json();
-            return { ok: true, status: res.status, data, format: 'json' };
+            return { ok: true, status: res.status, data, ratelimitRemaining, ratelimitReset, format: 'json' };
           }
           const html = await res.text();
-          return { ok: true, status: res.status, html, format: 'html' };
+          return { ok: true, status: res.status, html, ratelimitRemaining, ratelimitReset, format: 'html' };
         } catch (err) {
           return { ok: false, status: 0, error: err?.message || 'Main-world fetch failed', format: kind };
         }
@@ -632,12 +634,14 @@ async function handleFetchListing(message) {
         });
         lastStatus = res.status;
         lastRetry = res.headers.get('retry-after') || '';
+        const ratelimitRemaining = res.headers.get('x-ratelimit-remaining') || '';
+        const ratelimitReset = res.headers.get('x-ratelimit-reset') || '';
         if (res.ok) {
           const data = await res.json();
-          return { ok: true, status: res.status, data, format: 'json', source: 'direct', hasRedditTab: false };
+          return { ok: true, status: res.status, data, ratelimitRemaining, ratelimitReset, format: 'json', source: 'direct', hasRedditTab: false };
         }
         if (res.status === 429 || res.status === 404) {
-          return { ok: false, status: res.status, retryAfter: lastRetry, source: 'direct', hasRedditTab: false };
+          return { ok: false, status: res.status, retryAfter: lastRetry, ratelimitRemaining, ratelimitReset, source: 'direct', hasRedditTab: false };
         }
       } catch {
         // Continue to next host.

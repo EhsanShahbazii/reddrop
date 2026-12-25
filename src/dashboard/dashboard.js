@@ -62,6 +62,8 @@ const runtime = {
   telegramConfig: null,
   remotePostedIds: new Set(),
   remoteAuthorIds: new Set(),
+  rateLimitPenaltyMs: 0,
+  cleanPagesSince429: 0,
   abortController: null,
   linkedHandle: null,
   folderEntries: [],
@@ -471,9 +473,14 @@ async function flushTelegramQueue(subreddit, force = false) {
 }
 
 async function fetchListingPage(url, htmlPath, preferHtml, signal) {
+  const maxAttempts = 4;
   let attempt = 0;
-  while (attempt < 2) {
+  while (attempt < maxAttempts) {
     attempt += 1;
+
+    if (runtime.rateLimitPenaltyMs > 0) {
+      await delay(runtime.rateLimitPenaltyMs, signal);
+    }
 
     let resPayload = null;
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
@@ -494,15 +501,24 @@ async function fetchListingPage(url, htmlPath, preferHtml, signal) {
         status: res.status,
         format: 'json',
         retryAfter: res.headers.get('retry-after') || '',
+        ratelimitRemaining: res.headers.get('x-ratelimit-remaining') || '',
+        ratelimitReset: res.headers.get('x-ratelimit-reset') || '',
         data: res.ok ? await res.json() : null
       };
     }
 
-    if (resPayload?.status === 429 && attempt < 2) {
-      const retryHeader = Number.parseInt(resPayload.retryAfter || '6', 10);
-      const waitSec = Math.min(30, Math.max(3, Number.isFinite(retryHeader) ? retryHeader : 6));
+    if (resPayload?.status === 429 && attempt < maxAttempts) {
+      runtime.cleanPagesSince429 = 0;
+      runtime.rateLimitPenaltyMs = Math.min(4000, runtime.rateLimitPenaltyMs + 800);
+
+      const headerWait = Number.parseFloat(resPayload.retryAfter || resPayload.ratelimitReset || '');
+      const expWait = Math.min(45, 6 * (2 ** (attempt - 1)));
+      const baseWait = Number.isFinite(headerWait) && headerWait > 0 ? Math.max(headerWait, expWait * 0.5) : expWait;
+      const jitter = Math.round(Math.random() * 1500) / 1000;
+      const waitSec = Math.min(60, Math.max(3, Math.ceil(baseWait + jitter)));
+
       for (let s = waitSec; s > 0 && !signal.aborted; s -= 1) {
-        $('statusLine').textContent = `Rate limited by Reddit — retrying in ${s}s…`;
+        $('statusLine').textContent = `Rate limited by Reddit (attempt ${attempt}/${maxAttempts - 1}) — retrying in ${s}s…`;
         await delay(1000, signal);
       }
       continue;
@@ -513,6 +529,23 @@ async function fetchListingPage(url, htmlPath, preferHtml, signal) {
       err.status = resPayload?.status || 0;
       err.hasRedditTab = Boolean(resPayload?.hasRedditTab);
       throw err;
+    }
+
+    // Proactive pacing using Reddit's x-ratelimit-* headers when quota is nearly exhausted.
+    const remaining = Number.parseFloat(resPayload.ratelimitRemaining || '');
+    const resetSec = Number.parseFloat(resPayload.ratelimitReset || '');
+    if (Number.isFinite(remaining) && remaining <= 2 && Number.isFinite(resetSec) && resetSec > 0) {
+      const pauseSec = Math.min(15, Math.max(2, Math.ceil(resetSec)));
+      for (let s = pauseSec; s > 0 && !signal.aborted; s -= 1) {
+        $('statusLine').textContent = `Reddit quota low — cooling down ${s}s…`;
+        await delay(1000, signal);
+      }
+    } else if (runtime.rateLimitPenaltyMs > 0) {
+      runtime.cleanPagesSince429 += 1;
+      if (runtime.cleanPagesSince429 >= 3) {
+        runtime.cleanPagesSince429 = 0;
+        runtime.rateLimitPenaltyMs = Math.max(0, runtime.rateLimitPenaltyMs - 400);
+      }
     }
 
     return resPayload;
@@ -917,6 +950,8 @@ async function startBulkDownload(mode = 'folder') {
   runtime.remotePostedIds = new Set();
   runtime.remoteAuthorIds = new Set();
   runtime.enrichQueue = [];
+  runtime.rateLimitPenaltyMs = 0;
+  runtime.cleanPagesSince429 = 0;
   runtime.discoveredAuthors = [];
   runtime.seenAuthors = new Set();
   runtime.harvestTabId = null;
