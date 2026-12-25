@@ -406,17 +406,22 @@ async function flushTelegramQueue(subreddit, force = false) {
   if (!force && runtime.telegramQueue.length < TELEGRAM_BATCH_SIZE) return;
 
   const batch = runtime.telegramQueue.splice(0, runtime.telegramQueue.length);
+  const isCollectOnly = runtime.mode === 'collect';
   const res = await postToIngest(runtime.telegramConfig, {
+    action: isCollectOnly ? 'collect' : undefined,
+    collect_only: isCollectOnly,
     user_id: runtime.telegramConfig.userId,
     subreddit,
     posts: batch
   });
   appendLog({
     kind: 'saved',
-    title: `Telegram job #${res.job_id}`,
+    title: isCollectOnly ? `Catalog batch #${res.job_id || 'ok'}` : `Telegram job #${res.job_id}`,
     permalink: `/r/${subreddit}/`,
-    detail: `Queued ${res.queued_posts} post${res.queued_posts === 1 ? '' : 's'} → ${res.channel_title || res.channel_id}`,
-    mediaType: 'TG'
+    detail: isCollectOnly
+      ? `Saved ${res.queued_posts} new URL${res.queued_posts === 1 ? '' : 's'} to DB (${res.skipped_dupes || 0} dup skipped, no upload)`
+      : `Queued ${res.queued_posts} post${res.queued_posts === 1 ? '' : 's'} → ${res.channel_title || res.channel_id}`,
+    mediaType: isCollectOnly ? 'DB' : 'TG'
   });
 }
 
@@ -535,7 +540,7 @@ async function processCandidatePost({
     return false;
   }
 
-  if (runtime.mode === 'telegram') {
+  if (runtime.mode === 'telegram' || runtime.mode === 'collect') {
     const normId = postId.toLowerCase();
     if (runtime.remotePostedIds.has(normId)) {
       runtime.stats.skipped += 1;
@@ -555,7 +560,9 @@ async function processCandidatePost({
     setProgress(
       runtime.stats.saved,
       targetCount,
-      `Collecting new posts for Telegram (${mediaType}): ${(resolved.post.title || postId).slice(0, 48)}`
+      runtime.mode === 'collect'
+        ? `Collecting URLs to DB (${mediaType}): ${(resolved.post.title || postId).slice(0, 46)}`
+        : `Collecting new posts for Telegram (${mediaType}): ${(resolved.post.title || postId).slice(0, 48)}`
     );
     await flushTelegramQueue(runtime.lastTarget?.telegramLabel || resolved.post.subreddit || runtime.lastSubreddit || 'reddit', false);
     return true;
@@ -779,6 +786,7 @@ function setRunningControls(isRunning) {
   runtime.running = isRunning;
   $('startBtn').disabled = isRunning;
   $('sendTelegramBtn').disabled = isRunning;
+  $('collectOnlyBtn').disabled = isRunning;
   $('pauseBtn').hidden = !isRunning;
   $('stopBtn').hidden = !isRunning;
   $('subredditInput').disabled = isRunning;
@@ -817,7 +825,8 @@ async function startBulkDownload(mode = 'folder') {
   $('accessBanner').hidden = true;
   runtime.lastSubreddit = tgBatchLabel;
   runtime.lastTarget = { ...parsed, basePath: targetBasePath, telegramLabel: tgBatchLabel };
-  runtime.mode = mode === 'telegram' ? 'telegram' : 'folder';
+  runtime.mode = (mode === 'telegram' || mode === 'collect') ? mode : 'folder';
+  const isRemoteMode = runtime.mode === 'telegram' || runtime.mode === 'collect';
   runtime.telegramQueue = [];
   runtime.telegramConfig = null;
   if (parsed.sortFromUrl) syncSortSegmented(parsed.sortFromUrl);
@@ -829,12 +838,12 @@ async function startBulkDownload(mode = 'folder') {
   const filters = {
     images: $('fltImages').checked,
     galleries: $('fltGalleries').checked,
-    videos: runtime.mode === 'telegram' ? false : $('fltVideos').checked,
+    videos: isRemoteMode ? false : $('fltVideos').checked,
     gifs: $('fltGifs').checked
   };
   if (!filters.images && !filters.galleries && !filters.videos && !filters.gifs) {
-    hint.textContent = runtime.mode === 'telegram'
-      ? 'Select Images, Galleries, or GIFs to send to Telegram.'
+    hint.textContent = isRemoteMode
+      ? 'Select Images, Galleries, or GIFs to send to the bot database.'
       : 'Select at least one media type to download.';
     hint.classList.add('error');
     return;
@@ -857,7 +866,7 @@ async function startBulkDownload(mode = 'folder') {
 
   // Request permission FIRST (before any other await) so Chrome keeps the click gesture.
   let folderScan = { ok: false, perm: 'none', entries: [] };
-  if (runtime.mode === 'telegram') {
+  if (isRemoteMode) {
     const tgCfg = getTelegramBridgeConfig();
     if (!tgCfg.ingestUrl || !tgCfg.ingestToken || tgCfg.userId <= 0) {
       $('telegramBridgeCard').open = true;
@@ -875,7 +884,11 @@ async function startBulkDownload(mode = 'folder') {
       const ping = await postToIngest(tgCfg, { action: 'ping', user_id: tgCfg.userId });
       let syncedCount = 0;
       try {
-        const posted = await postToIngest(tgCfg, { action: 'get_posted_ids', user_id: tgCfg.userId });
+        const posted = await postToIngest(tgCfg, {
+          action: 'get_posted_ids',
+          include_catalog: true,
+          user_id: tgCfg.userId
+        });
         if (Array.isArray(posted.post_ids)) {
           for (const pid of posted.post_ids) {
             if (typeof pid === 'string' && pid) runtime.remotePostedIds.add(pid.toLowerCase());
@@ -886,7 +899,7 @@ async function startBulkDownload(mode = 'folder') {
         // Older bot server without get_posted_ids still works with server-side dedupe.
       }
       setTelegramStatus(
-        `Ready → ${ping.channel_title || ping.channel_id} (${syncedCount} already posted)`,
+        `Ready → ${ping.channel_title || ping.channel_id} (${syncedCount} known in DB)`,
         true
       );
       runtime.telegramConfig = tgCfg;
@@ -1205,30 +1218,29 @@ async function startBulkDownload(mode = 'folder') {
       }
     }
 
-    if (runtime.mode === 'telegram' && runtime.telegramQueue.length > 0) {
+    if (isRemoteMode && runtime.telegramQueue.length > 0) {
       await flushTelegramQueue(tgBatchLabel, true);
     }
 
+    const doneVerb = runtime.mode === 'collect'
+      ? 'cataloged in DB (no upload)'
+      : (runtime.mode === 'telegram' ? 'queued to Telegram' : 'saved');
     if (signal.aborted) {
       setRunBadge('paused', 'Stopped');
-      setProgress(runtime.stats.saved, targetCount, `Stopped — ${runtime.stats.saved} ${runtime.mode === 'telegram' ? 'queued to Telegram' : 'saved'}, ${runtime.stats.skipped} duplicates skipped.`);
+      setProgress(runtime.stats.saved, targetCount, `Stopped — ${runtime.stats.saved} ${doneVerb}, ${runtime.stats.skipped} duplicates skipped.`);
     } else if (runtime.stats.saved < targetCount) {
       setRunBadge('done', 'Finished');
       setProgress(
         runtime.stats.saved,
         targetCount,
-        runtime.mode === 'telegram'
-          ? `Sent ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} to Telegram Bot queue.`
-          : `Reached end of available posts — ${runtime.stats.saved} saved, ${runtime.stats.skipped} duplicates skipped.`
+        `Finished — ${runtime.stats.saved} ${doneVerb}, ${runtime.stats.skipped} duplicates skipped.`
       );
     } else {
       setRunBadge('done', 'Complete');
       setProgress(
         runtime.stats.saved,
         targetCount,
-        runtime.mode === 'telegram'
-          ? `Done! Queued ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} to Telegram Bot.`
-          : `Done! Saved ${runtime.stats.saved} post${runtime.stats.saved === 1 ? '' : 's'} (${runtime.stats.skipped} duplicate${runtime.stats.skipped === 1 ? '' : 's'} skipped).`
+        `Done! ${runtime.stats.saved} ${doneVerb} (${runtime.stats.skipped} duplicate${runtime.stats.skipped === 1 ? '' : 's'} skipped).`
       );
     }
   } catch (err) {
@@ -1407,6 +1419,7 @@ async function init() {
 
   $('startBtn').addEventListener('click', () => startBulkDownload('folder'));
   $('sendTelegramBtn').addEventListener('click', () => startBulkDownload('telegram'));
+  $('collectOnlyBtn').addEventListener('click', () => startBulkDownload('collect'));
   $('tgTestBtn').addEventListener('click', () => testTelegramConnection());
   for (const tgId of ['tgIngestUrl', 'tgIngestToken', 'tgUserId']) {
     $(tgId).addEventListener('change', () => saveTelegramBridgePrefs());

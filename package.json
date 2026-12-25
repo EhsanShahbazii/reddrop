@@ -1,6 +1,6 @@
 {
   "name": "reddrop",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Zero-dependency Chrome extension (Manifest V3) for saving original-quality Reddit images, full galleries, and videos with audio.",
   "license": "MIT",
   "author": "Ehsan Shahbazi",

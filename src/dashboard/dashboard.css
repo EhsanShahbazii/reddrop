@@ -473,6 +473,12 @@ body {
   gap: 7px;
 }
 
+.tg-collect-btn {
+  height: 32px;
+  font-size: 12px;
+  opacity: 0.92;
+}
+
 .primary-btn {
   flex: 1;
   height: 39px;
