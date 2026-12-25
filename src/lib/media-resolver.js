@@ -640,6 +640,10 @@
         title: decodeHtmlEntities(post.title || ''),
         subreddit: cleanSubredditName(post.subreddit_name_prefixed || post.subreddit || ''),
         author: cleanAuthorName(post.author || ''),
+        flair: decodeHtmlEntities(post.link_flair_text || ''),
+        score: Number.isFinite(Number(post.score)) ? Math.max(0, Math.trunc(Number(post.score))) : 0,
+        numComments: Number.isFinite(Number(post.num_comments)) ? Math.max(0, Math.trunc(Number(post.num_comments))) : 0,
+        createdUtc: Number.isFinite(Number(post.created_utc)) ? Math.max(0, Math.trunc(Number(post.created_utc))) : 0,
         permalink: typeof post.permalink === 'string' ? post.permalink : ''
       },
       images

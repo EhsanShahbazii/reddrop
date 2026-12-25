@@ -47,6 +47,7 @@ const USER_AUTO_FEED_PLAN = [
   { sort: 'top', time: 'day', label: 'Top · Today' }
 ];
 const TELEGRAM_BATCH_SIZE = 25;
+const TELEGRAM_COLLECT_BATCH_SIZE = 150;
 
 const MAX_LOG_ITEMS = 250;
 const REQUEST_GAP_MS = 650;
@@ -57,8 +58,10 @@ const runtime = {
   paused: false,
   mode: 'folder',
   telegramQueue: [],
+  enrichQueue: [],
   telegramConfig: null,
   remotePostedIds: new Set(),
+  remoteAuthorIds: new Set(),
   abortController: null,
   linkedHandle: null,
   folderEntries: [],
@@ -395,18 +398,60 @@ function serializePostForTelegram(resolved, mediaType) {
     id: resolved.post.id,
     title: resolved.post.title || '',
     subreddit: resolved.post.subreddit || 'reddit',
+    author: resolved.post.author || '',
+    flair: resolved.post.flair || '',
+    score: Number.isFinite(Number(resolved.post.score)) ? Math.max(0, Math.trunc(Number(resolved.post.score))) : 0,
+    num_comments: Number.isFinite(Number(resolved.post.numComments)) ? Math.max(0, Math.trunc(Number(resolved.post.numComments))) : 0,
+    created_utc: Number.isFinite(Number(resolved.post.createdUtc)) ? Math.max(0, Math.trunc(Number(resolved.post.createdUtc))) : 0,
     permalink: resolved.post.permalink || '',
     kind: mediaType === 'gallery' || items.length > 1 ? 'gallery' : (items[0].isGif ? 'gif' : 'image'),
+    item_count: items.length,
     items
   };
 }
 
+function serializeMetaForEnrich(resolved, mediaType) {
+  if (!resolved?.post?.id) return null;
+  const itemCount = Array.isArray(resolved.images) ? Math.max(1, resolved.images.filter((i) => i && i.kind !== 'video').length) : 1;
+  return {
+    id: resolved.post.id,
+    title: resolved.post.title || '',
+    subreddit: resolved.post.subreddit || 'reddit',
+    author: resolved.post.author || '',
+    flair: resolved.post.flair || '',
+    score: Number.isFinite(Number(resolved.post.score)) ? Math.max(0, Math.trunc(Number(resolved.post.score))) : 0,
+    num_comments: Number.isFinite(Number(resolved.post.numComments)) ? Math.max(0, Math.trunc(Number(resolved.post.numComments))) : 0,
+    created_utc: Number.isFinite(Number(resolved.post.createdUtc)) ? Math.max(0, Math.trunc(Number(resolved.post.createdUtc))) : 0,
+    permalink: resolved.post.permalink || '',
+    kind: mediaType || 'image',
+    item_count: itemCount
+  };
+}
+
+async function flushEnrichQueue(subreddit, force = false) {
+  if (!runtime.telegramConfig || runtime.enrichQueue.length === 0) return;
+  if (!force && runtime.enrichQueue.length < TELEGRAM_COLLECT_BATCH_SIZE) return;
+
+  const batch = runtime.enrichQueue.splice(0, runtime.enrichQueue.length);
+  try {
+    await postToIngest(runtime.telegramConfig, {
+      action: 'enrich_meta',
+      user_id: runtime.telegramConfig.userId,
+      subreddit,
+      posts: batch
+    });
+  } catch {
+    // Non-fatal: metadata enrichment retries on future crawls.
+  }
+}
+
 async function flushTelegramQueue(subreddit, force = false) {
   if (!runtime.telegramConfig || runtime.telegramQueue.length === 0) return;
-  if (!force && runtime.telegramQueue.length < TELEGRAM_BATCH_SIZE) return;
+  const isCollectOnly = runtime.mode === 'collect';
+  const batchLimit = isCollectOnly ? TELEGRAM_COLLECT_BATCH_SIZE : TELEGRAM_BATCH_SIZE;
+  if (!force && runtime.telegramQueue.length < batchLimit) return;
 
   const batch = runtime.telegramQueue.splice(0, runtime.telegramQueue.length);
-  const isCollectOnly = runtime.mode === 'collect';
   const res = await postToIngest(runtime.telegramConfig, {
     action: isCollectOnly ? 'collect' : undefined,
     collect_only: isCollectOnly,
@@ -543,6 +588,15 @@ async function processCandidatePost({
   if (runtime.mode === 'telegram' || runtime.mode === 'collect') {
     const normId = postId.toLowerCase();
     if (runtime.remotePostedIds.has(normId)) {
+      // Enrich older catalog posts missing author/metadata without re-queuing duplicates.
+      if (runtime.mode === 'collect' && resolved.post.author && !runtime.remoteAuthorIds.has(normId)) {
+        const meta = serializeMetaForEnrich(resolved, mediaType);
+        if (meta) {
+          runtime.remoteAuthorIds.add(normId);
+          runtime.enrichQueue.push(meta);
+          await flushEnrichQueue(runtime.lastTarget?.telegramLabel || resolved.post.subreddit || runtime.lastSubreddit || 'reddit', false);
+        }
+      }
       runtime.stats.skipped += 1;
       updateStatsUI();
       return false;
@@ -554,6 +608,7 @@ async function processCandidatePost({
       return false;
     }
     runtime.remotePostedIds.add(normId);
+    if (serialized.author) runtime.remoteAuthorIds.add(normId);
     runtime.telegramQueue.push(serialized);
     runtime.stats.saved += 1;
     updateStatsUI();
@@ -860,6 +915,8 @@ async function startBulkDownload(mode = 'folder') {
   const sameSubFilter = crawlAuthors && $('optSameSubOnly').checked ? parsed.name.toLowerCase() : '';
 
   runtime.remotePostedIds = new Set();
+  runtime.remoteAuthorIds = new Set();
+  runtime.enrichQueue = [];
   runtime.discoveredAuthors = [];
   runtime.seenAuthors = new Set();
   runtime.harvestTabId = null;
@@ -887,6 +944,7 @@ async function startBulkDownload(mode = 'folder') {
         const posted = await postToIngest(tgCfg, {
           action: 'get_posted_ids',
           include_catalog: true,
+          include_author_ids: true,
           user_id: tgCfg.userId
         });
         if (Array.isArray(posted.post_ids)) {
@@ -894,6 +952,11 @@ async function startBulkDownload(mode = 'folder') {
             if (typeof pid === 'string' && pid) runtime.remotePostedIds.add(pid.toLowerCase());
           }
           syncedCount = runtime.remotePostedIds.size;
+        }
+        if (Array.isArray(posted.author_known_ids)) {
+          for (const pid of posted.author_known_ids) {
+            if (typeof pid === 'string' && pid) runtime.remoteAuthorIds.add(pid.toLowerCase());
+          }
         }
       } catch {
         // Older bot server without get_posted_ids still works with server-side dedupe.
@@ -1220,6 +1283,9 @@ async function startBulkDownload(mode = 'folder') {
 
     if (isRemoteMode && runtime.telegramQueue.length > 0) {
       await flushTelegramQueue(tgBatchLabel, true);
+    }
+    if (runtime.mode === 'collect' && runtime.enrichQueue.length > 0) {
+      await flushEnrichQueue(tgBatchLabel, true);
     }
 
     const doneVerb = runtime.mode === 'collect'
